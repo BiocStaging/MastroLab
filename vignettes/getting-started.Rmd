@@ -1,0 +1,387 @@
+---
+title: "Getting started with MastroLab"
+output: BiocStyle::html_document
+vignette: >
+  %\VignetteIndexEntry{Getting started with MastroLab}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+    collapse = TRUE,
+    comment = "#>"
+)
+```
+
+## Introduction
+
+Each processing step of a metabolomics study, from signal-drift correction to
+missing-value imputation, has several defensible methods, and the choice among
+them can change which metabolites a study reports. MastroLab compares candidate
+methods for each step on your own data, shows which findings hold across the
+defensible pipelines, and produces journal-sized figures and a Methods
+paragraph from the recorded steps. Within Bioconductor, its `MastroExperiment`
+class extends `SingleCellExperiment` and so `SummarizedExperiment`: internal
+standards are kept as an alternative experiment (`altExp()`), and `asMastro()`
+converts any `SummarizedExperiment`, such as the one `xcms::quantify()`
+returns, while `asSummarizedExperiment()` converts back. The processing and
+statistics build on Bioconductor packages, among them `limma` for moderated
+tests, `MsCoreUtils` for several imputation methods, `MetaboCoreUtils` for
+linear drift correction and `BiocParallel` for parallel computation.
+
+## What you will learn
+
+A metabolomics study with pooled QCs passes through signal-drift assessment and
+correction, batch alignment (when multiple batches are present), quality-control
+filtering on the aligned values, sample normalization, transformation,
+missing-value imputation, and feature scaling before any biological hypothesis
+is tested. MastroLab helps researchers choose each processing step with
+evidence:
+
+1. Assessment compares candidate methods on your own dataset with label-free
+   criteria (Broadhurst et al., 2018; Kirwan et al., 2022). It
+   reports the uncertainty and leaves the scientific choice to you.
+2. Robustness checks evaluate which statistical findings hold up across
+   alternative or drift-gated preprocessing pipelines (Steegen et al., 2016;
+   Simonsohn et al., 2020).
+3. Reporting generates journal-sized figures (mm and pt) from stored results,
+   quality-control and assessment HTML reports, and a citation-backed Methods
+   section (`methodsText()`) from an append-only provenance log.
+
+### Comparison with existing Bioconductor packages
+
+MastroLab extends `SingleCellExperiment` and `SummarizedExperiment`, so it
+interoperates with upstream peak-picking packages (`xcms`, `Spectra`) and
+existing Bioconductor metabolomics tools:
+
+- **notame**, **pmp / structToolbox**, **POMA**, and **MetaProViz** provide
+  processing workflows; MastroLab registers
+  `r nrow(MastroLab::listMethods())` methods across 6 pretreatment stages
+  under one contract, adds multi-step label-free method assessment, and
+  quantifies cross-pipeline multiverse robustness.
+- **NormalyzerDE** compares normalization methods and **BatchQC** examines
+  batch effects; MastroLab
+  evaluates drift, batch, normalization, transformation, imputation, scaling,
+  and multi-step pipelines together while keeping internal standards
+  synchronized in `altExp(x, "internal_standards")`.
+
+## Installation
+
+Install MastroLab from Bioconductor, or the development version from GitHub
+(requires R >= 4.6.0):
+
+```{r install, eval = FALSE}
+# Release version from Bioconductor
+if (!requireNamespace("BiocManager", quietly = TRUE)) {
+    install.packages("BiocManager")
+}
+BiocManager::install("MastroLab")
+
+# Development version from GitHub
+install.packages("remotes")
+remotes::install_github("moutazhelal/MastroLab")
+```
+
+On macOS, SVG export and font embedding in PDF and EPS figures require
+[XQuartz](https://www.xquartz.org) (see
+[CRAN's macOS R page](https://cran.r-project.org/bin/macosx/)). Without it,
+`saveFigure()` still writes PDF, EPS, PNG and TIFF files and warns that fonts
+are not embedded.
+
+## Before you start
+
+All you need to begin is a feature-by-sample intensity matrix (or an output file
+from `xcms`, MS-DIAL, MZmine, or MetaboAnalyst). The QC- and IS-based
+correction and ranking methods become available when you add any of these:
+
+- `sampleType`, `injectionOrder`, or `batch` columns
+- internal standards in `altExp`
+- a measured dilution factor (`osmolality`)
+
+See `vignette("preparing-your-data", package = "MastroLab")`.
+
+## The pipeline
+
+```
+exampleData() -> assessDrift() -> correctDrift()
+    -> assessBatch() -> correctBatch()
+    -> qcMetrics(from = "batchCorrected") -> filterFeatures()
+    -> mastroPipeline() -> pretreat() -> testContrast() -> fitPCA()
+    -> assessRobustness() -> plotRobustnessVolcano()
+    -> figureSpec() / saveFigure() -> methodsText()
+```
+
+## The data
+
+We load `exampleData()`, a compact simulated two-batch LC-MS dataset (110
+features across 32 injections: 16 study samples in `"control"` and `"treated"`,
+10 pooled QCs, 4 dilution QCs, and 2 process blanks, plus 10 internal standards
+in `altExp`). The features with a planted biological difference are recorded in
+`metadata(ex)$simulationTruth$trueDiffFeatures`. Each batch starts and ends with
+a pooled QC and holds 5 of them, enough for every drift method to be fitted with
+one QC held out:
+
+```{r quick-tour}
+library(MastroLab)
+
+ex <- exampleData()
+ex
+
+layers(ex)
+```
+
+## Step by step
+
+### 1. Drift correction, batch alignment, and feature filtering
+
+In a multi-batch study with pooled QCs and injection order, assess and correct
+within-batch signal drift first (`assessDrift()` -> `correctDrift()`) so
+run-order trends are removed before judging features. Because `qcRSD` and
+`dRatio` are computed across all pooled QCs of the run, a large offset between
+batches can push a feature over `maxRSD = 30%` even when its within-batch
+repeatability is good (`qcFlagReason` distinguishes features failing within a
+batch from features failing only across batches, `worstBatchQCRSD <= maxRSD`).
+
+On multi-batch studies, align inter-batch offsets (`assessBatch()` and
+`correctBatch()`, using pooled QCs without group labels) before running
+`qcMetrics(from = "batchCorrected")` and `filterFeatures()` so batch offsets do
+not discard biologically informative features (see the website articles
+[Drift and batch correction](https://moutazhelal.github.io/MastroLab/articles/drift-and-batch-correction.html)
+and
+[Case study A: MTBLS79](https://moutazhelal.github.io/MastroLab/articles/case-study-mtbls79.html)):
+
+```{r quick-qc, fig.width = 6.2, fig.height = 3.8, fig.alt = c("Paired-bootstrap difference plot from assessDrift comparing drift candidates on held-out pooled-QC RSD with the 10% margin as a dashed line.", "Distribution of pooled-QC RSD values across features after drift and batch correction, with the QC filtering threshold marked.")}
+ex <- assessDrift(
+    ex,
+    candidates = c("none", "linear", "loess"),
+    seed = 42L,
+    verbose = FALSE
+)
+driftMethod <- suggested(ex, "assessDrift")
+driftMethod
+if (is.na(driftMethod)) driftMethod <- "loess"
+plotAssessmentDifferences(ex, "assessDrift")
+
+ex <- correctDrift(ex, method = driftMethod, verbose = FALSE)
+ex <- assessBatch(
+    ex,
+    candidates = c("none", "batchRatio"),
+    seed = 42L,
+    verbose = FALSE
+)
+results(ex, "assessBatch")$table[, c("candidate", "heldOutRmsRSD", "batchR2")]
+ex <- correctBatch(ex, method = "batchRatio", verbose = FALSE)
+
+ex <- qcMetrics(ex, from = "batchCorrected", verbose = FALSE)
+head(flagged(ex, "features"), 4)
+ex <- filterFeatures(ex, verbose = FALSE)
+plotRSD(ex)
+```
+
+On these data the drift suggestion is `"none"`: it stays inside the top group
+and is the simplest method, the best candidate does not improve on `"none"` by
+more than 10%, and both halves of the 10,000 resamples agreed (see
+`results(ex, "assessDrift")$summary`). The `"driftCorrected"` layer therefore
+holds the values unchanged. `assessBatch()` then shows that pooled-QC batch
+ratio alignment (`"batchRatio"`, applied here as this tutorial's default)
+reduces held-out RMS QC RSD from 18.4% to 12.7% (`batchR2` from 0.012 to
+0.003). Computing QC metrics on `"batchCorrected"` removes across-batch-only
+RSD flags and excludes 20 noisy or poorly detected features instead of 41,
+rescuing planted feature `M0005` (18.8% worst-batch RSD versus 33.0% run-wide
+RSD before batch alignment).
+
+On your own data,
+`suggested(ex, "assessDrift")` returns `NA` when too few pooled QCs can be held
+out, when the comparison cannot tell whether an apparent improvement over
+`"none"` is real, or when the two halves of the resamples disagree. When
+`suggested()` returns `NA`, the workflow above applies `"loess"` as a stated
+default (not chosen because it scored best, and not tested on those data).
+Read `results(ex, "assessDrift")$summary` and inspect
+`plotRunOrder(ex)` for injection-order trends (including drift that affects
+only a subset of features) before relying on the default.
+
+### 2. Hashed preprocessing pipeline from the corrected layer
+
+We then lock a multi-step `mastroPipeline()` (SHA-256 hashed) and apply it via
+`pretreat()`, starting from `"batchCorrected"` and keeping internal standards
+synchronized at every stage. We stop at the transformed, unimputed layer so the
+univariate contrast below tests the values as measured:
+
+```{r quick-processing}
+pipe <- mastroPipeline(
+    normalizeSamples = list(method = "pqn", reference = "pooledQC"),
+    transformValues = "log"
+)
+ex <- pretreat(ex, pipe, verbose = FALSE)
+layers(ex)
+```
+
+### 3. Declared contrasts and cross-pipeline robustness
+
+`testContrast()` requires an explicit `c(numerator, denominator)` contrast. It
+tests the transformed, unimputed layer as measured and skips any `"scaled"`
+layer so `log2FC` retains biological units (see
+`vignette("statistics-that-hold-up", package = "MastroLab")`). Imputation and
+scaling are shown only afterward in the multivariate branch: `fitPLSDA()` and
+`fitOPLSDA()` require a complete (imputed) layer and scale inside each
+cross-validation fold (refusing pre-scaled input), while `fitPCA()` can also
+run on missing values via NIPALS and applies Pareto scaling internally unless
+the layer is already scaled. Here we impute and scale explicitly to show the
+complete-matrix route.
+
+`assessRobustness()` then re-evaluates the contrast across alternative
+preprocessing pipelines to distinguish findings that stay stable across the
+listed pipelines from pipeline-fragile hits. Because `"batchRatio"` aligned batches using pooled QCs without group labels, we
+test the contrast directly below (in multi-batch studies without matrix-level
+batch alignment, pass `covariates = "batch"` to `testContrast()` so batch
+offsets are adjusted inside the linear model) and compare against
+`metadata(ex)$simulationTruth$trueDiffFeatures`:
+
+```{r quick-inference, fig.width = 6.4, fig.height = 5.6, fig.alt = "Robustness volcano plot showing feature effect sizes and significance across candidate pipelines, distinguishing robust consensus hits from pipeline-fragile calls."}
+ex <- testContrast(
+    ex,
+    group = "group",
+    contrast = c("treated", "control"),
+    verbose = FALSE
+)
+resTbl <- results(ex, "treated_vs_control")
+truth <- S4Vectors::metadata(ex)$simulationTruth$trueDiffFeatures
+sigIds <- rownames(resTbl)[!is.na(resTbl$adjPValue) & resTbl$adjPValue < 0.05]
+c(
+    significant = length(sigIds),
+    plantedRecovered = sum(sigIds %in% truth),
+    falseCalls = sum(!(sigIds %in% truth))
+)
+
+ex <- imputeMissing(ex, method = "halfMin", verbose = FALSE)
+ex <- scaleFeatures(ex, method = "pareto", verbose = FALSE)
+ex <- fitPCA(ex, verbose = FALSE)
+
+ex <- assessRobustness(
+    ex,
+    from = "batchCorrected",
+    normalization = c("pqn", "mdfc"),
+    transformation = c("log", "glog"),
+    group = "group",
+    contrast = c("treated", "control"),
+    verbose = FALSE
+)
+plotRobustnessVolcano(ex, "robustness")
+```
+
+Across this four-pipeline grid (2 normalization × 2 transformation methods on
+the batch-corrected layer), `assessRobustness()` separates the 15 robust
+consensus calls (all 15 recovered planted differences, 0 false calls) from the
+2 pipeline-sensitive calls (`M0026` and `M0029`, both false calls under the
+single reference pipeline).
+
+### 4. Journal-sized figures and provenance-backed Methods text
+
+`figureSpec()` and `saveFigure()` size artwork in physical mm and pt for target
+journals. `methodsText()` drafts a citation-backed Methods narrative and BibTeX
+bibliography from `provenance(ex)`:
+
+```{r quick-publish}
+spec <- figureSpec("metabolomics", columns = "single")
+pdfPath <- tempfile(fileext = ".pdf")
+saveFigure(
+    plotVolcano(ex, "treated_vs_control"),
+    pdfPath,
+    spec = spec,
+    verbose = FALSE
+)
+file.exists(pdfPath)
+
+mt <- methodsText(ex)
+mt
+```
+
+### 5. Interoperability with `SummarizedExperiment`
+
+Convert reversibly to a plain `SummarizedExperiment` whenever passing data to
+external Bioconductor tools:
+
+```{r interop}
+se <- asSummarizedExperiment(ex)
+restored <- asMastro(se)
+identical(layers(restored), layers(ex))
+```
+
+## What to look for
+
+- In `plotRSD()`, the median pooled-QC RSD of active features should sit well
+  below 20–30% (Broadhurst et al., 2018).
+- In `plotAssessmentDifferences()`, MastroLab suggests the simplest method
+  unless the data show, with 95% confidence, that it is worse than the best by
+  more than 10% of the gap between no correction and the best. With few pooled
+  QCs, wide intervals can keep simple methods in the top group even when they
+  are worse, so read the intervals, the held-out scores, and `plotRunOrder()`
+  rather than relying on `suggested()` alone.
+- In `plotRobustnessVolcano()`, `"robust"` means stable across the pipelines
+  you listed (`propSig >= 0.90`, `janusFlag == FALSE`), not independently
+  validated in a new cohort. Check `kEffective` and stage variance to judge how
+  much the listed pipelines actually differed (see
+  `vignette("statistics-that-hold-up", package = "MastroLab")`).
+
+## Common pitfalls
+
+- Do not run fold-change tests on Pareto-scaled matrices: keep `from = NULL` in
+  `testContrast()` and `plotFeature()` so scaled layers are skipped (see
+  `vignette("statistics-that-hold-up", package = "MastroLab")`).
+- Do not treat a single preprocessing pipeline as ground truth: check
+  `assessRobustness()` before claiming borderline differential metabolites.
+
+## What to report
+
+Include the prose and BibTeX references from `methodsText(ex)` (recording
+software versions, QC thresholds, chosen methods, seeds, and the
+`mastroPipeline` SHA-256 digest). Attach the HTML supplements built by
+`reportQC()`, `reportAssessment()`, and `reportResults()`.
+
+## Functions used
+
+- Container and conversion: `exampleData()`, `layers()`,
+  `asSummarizedExperiment()`, `asMastro()`
+- Quality control and filtering: `qcMetrics()`, `flagged()`, `filterFeatures()`,
+  `plotRSD()`
+- Drift and batch assessment and correction: `assessDrift()`, `suggested()`,
+  `plotAssessmentDifferences()`, `correctDrift()`, `assessBatch()`,
+  `correctBatch()`
+- Preprocessing: `mastroPipeline()`, `pretreat()`, `imputeMissing()`,
+  `scaleFeatures()`
+- Statistics and models: `testContrast()`, `fitPCA()`, `plotVolcano()`
+- Robustness: `assessRobustness()`, `plotRobustnessVolcano()`
+- Figures: `figureSpec()`, `saveFigure()`
+- Provenance and reporting: `methodsText()`, `provenance()`, `results()`
+
+## References
+
+- Broadhurst D, Goodacre R, Reinke SN, Kuligowski J, Wilson ID, Lewis MR,
+  Dunn WB (2018) Guidelines and considerations for the use of system
+  suitability and quality control samples in mass spectrometry assays applied
+  in untargeted clinical metabolomic studies. *Metabolomics* 14(6):72.
+  `doi:10.1007/s11306-018-1367-3`
+- Kirwan JA, Gika H, Beger RD, Bearden D, Dunn WB, Goodacre R, Theodoridis G,
+  Witting M, Yu LR, Wilson ID, mQACC (2022) Quality assurance and quality
+  control reporting in untargeted metabolic phenotyping: mQACC recommendations
+  for analytical quality management. *Metabolomics* 18(9):70.
+  `doi:10.1007/s11306-022-01926-3`
+- Simonsohn U, Simmons JP, Nelson LD (2020) Specification curve analysis.
+  *Nat Hum Behav* 4(11):1208–1214. `doi:10.1038/s41562-020-0912-z`
+- Steegen S, Tuerlinckx F, Gelman A, Vanpaemel W (2016) Increasing transparency
+  through a multiverse analysis. *Perspect Psychol Sci* 11(5):702–712.
+  `doi:10.1177/1745691616658637`
+
+## Authorship and use of AI
+
+MastroLab was written by Moutaz Helal. AI coding
+assistants (Claude by Anthropic, Gemini by Google DeepMind and ChatGPT by
+OpenAI) were used to develop and refactor the package; the author directed
+and reviewed the work and takes full responsibility for it.
+
+## Session info
+
+```{r session-info}
+sessionInfo()
+```

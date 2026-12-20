@@ -1,0 +1,328 @@
+---
+title: "Validated multivariate models: PCA, PLS-DA, OPLS-DA, and embeddings"
+output: BiocStyle::html_document
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+    collapse = TRUE,
+    comment = "#>"
+)
+```
+
+## What you will learn
+
+In high-dimensional metabolomics (p >> n), supervised projections such as
+PLS-DA and OPLS-DA can visually separate *any* random class assignment on
+apparent score plots with R2Y > 0.95 (Westerhuis et al., 2008; Ruiz-Perez et
+al., 2020). Valid multivariate analysis therefore requires strict separation of
+unsupervised exploration from cross-validated, permutation-tested supervised
+models. This tutorial walks through:
+
+1. Unsupervised `fitPCA()` (exact `SVD` and missing-value-tolerant `NIPALS`,
+   plus passive projection of pooled QCs onto study-fitted principal axes).
+2. Supervised `fitPLSDA()` and `fitOPLSDA()` (`ropls`) with in-fold feature
+   scaling (fitted on each training fold) and stratified repeated *k*-fold CV. Validation
+   reports Q2, discriminant DQ2, AUROC, BER, closed-form CV-ANOVA, out-of-fold
+   `cvScore1`, whole-procedure permutation testing, fold-stabilized VIP,
+   target-projection `selectivityRatio`, and S-plots.
+3. Exploratory non-linear layouts (`embedUMAP()`, `embedTSNE()`) with
+   sample-size-safe hyperparameters and visualization-only guardrails.
+
+## Before you start
+
+- Transform intensities (`transformValues(x, "log")`) before fitting any
+  ordination or model.
+- `fitPCA()` handles unimputed missing values via NIPALS. Complete
+  features are required by `fitPLSDA()`, `fitOPLSDA()`, `embedUMAP()`, and
+  `embedTSNE()`. Run `imputeMissing()` first, or pass PCA coordinates to
+  `embedUMAP()` or `embedTSNE()`.
+- Supervised models require `ropls`, and non-linear layouts require `uwot` /
+  `Rtsne` (`Suggests`).
+
+## The pipeline
+
+```
+assessDrift() -> correctDrift() -> correctBatch()
+    -> qcMetrics(from = "batchCorrected") -> filterFeatures()
+    -> normalizeSamples() -> transformValues() -> fitPCA() -> plotScores() / plotScree()
+    -> imputeMissing() -> fitPLSDA() / fitOPLSDA() -> plotCVScores() / plotPermutation()
+    -> embedUMAP() / embedTSNE() -> plotScores()
+```
+
+## The data
+
+We start from `exampleData()` and assess and correct within-batch drift first.
+Next, we align inter-batch offsets with `correctBatch(method = "batchRatio")`
+before QC filtering so batch shifts do not inflate run-wide QC RSD flags.
+(To compare batch methods with `assessBatch()`, see
+[Drift and batch correction](drift-and-batch-correction.html).) We then filter
+noisy features on `"batchCorrected"`, normalize with PQN, and log2-transform
+intensities. On `exampleData()`, `assessDrift()` suggests `"none"`. When
+`suggested()` returns `NA` on another study, this tutorial applies `"loess"` as
+a stated default, not tested on those data; see
+[Drift and batch correction](drift-and-batch-correction.html). Passing an
+explicit `maxRSD = 25` applies only the 25% QC RSD cutoff (omitting the stored
+D-ratio, blank, and detection flags that default `filterFeatures(ex)` also
+applies), which keeps all 110 features on `"batchCorrected"` here rather than
+the 90 kept by the default multi-rule filter:
+
+```{r data}
+library(MastroLab)
+
+ex <- exampleData()
+ex <- assessDrift(
+    ex, candidates = c("none", "linear", "loess"),
+    seed = 42L, verbose = FALSE
+)
+driftMethod <- suggested(ex, "assessDrift")
+if (is.na(driftMethod)) driftMethod <- "loess"
+ex <- correctDrift(ex, method = driftMethod, verbose = FALSE)
+ex <- correctBatch(ex, method = "batchRatio", verbose = FALSE)
+ex <- qcMetrics(ex, from = "batchCorrected", verbose = FALSE)
+ex <- filterFeatures(ex, maxRSD = 25, verbose = FALSE)
+ex <- normalizeSamples(ex, method = "pqn", verbose = FALSE)
+ex <- transformValues(ex, method = "log", verbose = FALSE)
+ex
+```
+
+Any warning from `normalizeSamples()` above comes from PQN's sampling-aware
+symmetry check (Low et al., 2024), computed per ion mode on non-blank samples
+(process blanks are excluded). Do not switch normalizers on a symmetry warning
+alone: inspect `plotSymmetry()` and compare normalizers in
+`assessRobustness()`.
+
+## Step by step
+
+### 1. Unsupervised PCA and passive QC projection (`fitPCA()`)
+
+By default `fitPCA()` fits across all active non-blank injections
+(`samples = "nonBlank"`, study and QC samples). This prevents blank background
+from dominating PC1 while still checking whether pooled QCs cluster tightly
+relative to biological variation (Broadhurst et al., 2018). Pass
+`samples = "all"` for an all-injection diagnostic QC view that includes blanks.
+Because `ex` still contains unimputed missing values, `fitPCA()` selects NIPALS
+and applies Pareto scaling once:
+
+```{r pca_all, fig.width = 6.2, fig.height = 4.6, fig.alt = "PCA scores plot of study samples and pooled QCs (blanks excluded), colored by sample type."}
+ex <- fitPCA(ex, nComp = 4L)
+plotScores(ex, "PCA", colorBy = "sampleType")
+```
+
+`plotScree()` shows how much variance each principal component explains:
+
+```{r pca_scree, fig.width = 6.2, fig.height = 3.6, fig.alt = "PCA scree plot showing variance explained by each principal component."}
+plotScree(ex, "PCA")
+```
+
+Two more figures read the same stored PCA. `plotQCScores()` is its
+quality-control view (the one the QC report shows), and `plotLoadings()`
+places the features on the two components and names the 10 farthest from the
+center. We keep both as objects and look at the loadings; print either to see
+the figure:
+
+```{r pca_more}
+pQCScores <- plotQCScores(ex)
+pLoadings <- plotLoadings(ex, "PCA")
+head(plotData(pLoadings))
+```
+
+To inspect study-group variation without letting repeated QC injections pull the
+principal axes, fit on `samples = "study"` with `projectQC = TRUE`:
+
+```{r pca_study_proj}
+ex <- fitPCA(
+    ex, nComp = 4L, samples = "study", projectQC = TRUE,
+    name = "PCA_study", verbose = FALSE
+)
+SingleCellExperiment::factorData(results(ex, "PCA_study"))
+```
+
+### 2. Validated PLS-DA and OPLS-DA (`fitPLSDA()`, `fitOPLSDA()`)
+
+Before fitting supervised models, we impute remaining missing values on the
+transformed layer (`imputeMissing()`). Both `fitPLSDA()` and `fitOPLSDA()` learn
+feature centering and Pareto scaling inside every CV training fold so test
+samples do not leak into feature weights, and repeat the entire CV procedure on
+permuted class labels (Szymanska et al., 2012). Here `nPerm = 49L` keeps the
+page fast, setting a minimum attainable permutation *p*-value of
+`1 / (49 + 1) = 0.02`; use at least `1000L` permutations for publication:
+
+```{r plsda_oplsda}
+exImp <- imputeMissing(ex, method = "halfMin", verbose = FALSE)
+hasRopls <- requireNamespace("ropls", quietly = TRUE)
+
+if (hasRopls) {
+    exImp <- fitPLSDA(
+        exImp,
+        group = "group",
+        nComp = 2L,
+        scaling = "pareto",
+        nFolds = 4L,
+        nRepeats = 3L,
+        nPerm = 49L,
+        seed = 42L
+    )
+    print(results(exImp, "PLSDA_validation"))
+
+    exImp <- fitOPLSDA(
+        exImp,
+        group = "group",
+        contrast = c("treated", "control"),
+        nOrtho = 1L,
+        scaling = "pareto",
+        nFolds = 4L,
+        nRepeats = 3L,
+        nPerm = 49L,
+        seed = 42L
+    )
+    print(results(exImp, "OPLSDA_validation"))
+    head(results(exImp, "OPLSDA_VIP")[, c(
+        "vip", "vipPropAbove1", "selectivityRatio", "pCorr1"
+    )], 5)
+}
+```
+
+Each model figure has its own function. The apparent scores
+(`plotScores()`) separate the two groups almost perfectly, as apparent scores
+do even on random labels. The out-of-fold scores (`plotCVScores()`) show how
+well samples the model did not see are separated, and their subtitle gives
+the cross-validated Q2, DQ2, AUROC and BER:
+
+```{r oplsda_scores, fig.width = 6.2, fig.height = 4.6, fig.alt = c("OPLS-DA training scores plot separating treated and control study samples along the predictive and orthogonal axes.", "OPLS-DA cross-validated scores plot showing out-of-fold separation between treated and control samples with Q2, DQ2, AUROC, and BER metrics.")}
+if (hasRopls) {
+    plotScores(exImp, "OPLSDA")
+}
+if (hasRopls) {
+    plotCVScores(exImp, "OPLSDA")
+}
+```
+
+`plotPermutation()` compares the model with the same model refitted on
+permuted labels:
+
+```{r oplsda_permutation, fig.width = 6.5, fig.height = 4.2, fig.alt = "OPLS-DA label-permutation validation plot showing cross-validated AUROC of each label permutation against label similarity, with the observed model at similarity 1."}
+if (hasRopls) {
+    plotPermutation(exImp, "OPLSDA")
+}
+```
+
+The S-plot (`plotSPlot()`) and the VIP plot (`plotVIP()`) draw the VIP table
+printed above. We keep them as objects and look at the S-plot's data; print
+either to see the figure:
+
+```{r oplsda_splot_vip}
+if (hasRopls) {
+    pSPlot <- plotSPlot(exImp, "OPLSDA")
+    pVIP <- plotVIP(exImp, "OPLSDA", topN = 12L)
+    head(plotData(pSPlot)[, c("p1", "pCorr1", "vip")])
+}
+```
+
+### 3. Exploratory non-linear layouts (`embedUMAP()`, `embedTSNE()`)
+
+`embedUMAP()` and `embedTSNE()` project PCA coordinates into 2D for visual
+exploration, clamping `nNeighbors` and `perplexity` on smaller
+metabolomics cohorts and preserving your global random seed.
+
+`plotScores()` draws the embeddings too. In the default style it would write
+one name per group on the plot. An embedding can split a group into separate
+clusters, and one name cannot point at all of them, so we ask for a legend
+instead (`legend = "right"`). The subtitle says that the distances are not
+inferential:
+
+```{r nonlinear, fig.width = 6.2, fig.height = 4.6, fig.alt = c("UMAP embedding of imputed non-blank samples colored by group, noting that inter-cluster distances are non-inferential.", "t-SNE embedding of imputed non-blank samples colored by group, noting that inter-cluster distances are non-inferential.")}
+if (requireNamespace("uwot", quietly = TRUE)) {
+    exImp <- embedUMAP(exImp, seed = 42L, verbose = FALSE)
+    plotScores(exImp, "UMAP", colorBy = "group", legend = "right")
+}
+
+if (requireNamespace("Rtsne", quietly = TRUE)) {
+    exImp <- embedTSNE(exImp, seed = 42L, verbose = FALSE)
+    plotScores(exImp, "TSNE", colorBy = "group", legend = "right")
+}
+```
+
+## What to look for
+
+- Check out-of-fold CV scores (`plotCVScores()`) and the permutation plot
+  (`plotPermutation()`). Apparent score plots (`plotScores()`) look
+  separated even on random noise. Trust class separation only when out-of-fold
+  `cvQ2 > 0`, `cvAUROC` clearly exceeds 0.5, and the observed model (the
+  large colored point of the permutation plot) sits well above the gray cloud
+  of models fitted on permuted labels (`p(AUROC) <= 0.05`).
+- Check VIP stability (`vipPropAbove1`) alongside the S-plot (`plotSPlot()`).
+  Because the mean squared VIP equals 1.0 by algebra in every PLS fit, VIP > 1
+  is not a significance test. Prioritize features that combine high `|p(corr)1|`,
+  consistent `VIP > 1` across CV folds (`vipPropAbove1 >= 0.8`), and
+  FDR-controlled significance in `testContrast()`.
+
+## Common pitfalls
+
+- Do not scale across all samples before CV: pre-scaling before cross-validation
+  leaks test-fold variance into training weights. `fitPLSDA()` and `fitOPLSDA()`
+  skip `"scaled"` layers when `from = NULL` and scale inside each fold. See
+  `?fitPLSDA` for details. When subjects have repeated injections or paired
+  measurements, pass `block = "<subject_col>"` so all injections of a subject
+  stay in the same fold and permutations respect the exchangeable unit (note
+  that in univariate `testContrast()` with `block`, nested designs with fewer
+  than 5 between-subject residual degrees of freedom are anti-conservative and
+  trigger a warning).
+- Do not over-interpret UMAP/t-SNE distances: relative cluster sizes and
+  inter-cluster distances in UMAP and t-SNE depend on `nNeighbors` and
+  `perplexity` and carry no inferential meaning (Kobak & Berens, 2019; Chari &
+  Pachter, 2023).
+
+## What to report
+
+For PCA, state the input layer, scaling (`Pareto`), whether `SVD` or `NIPALS`
+was used, and the `%` variance explained on each plotted axis. For PLS-DA and
+OPLS-DA, report the number of predictive and orthogonal components, in-fold
+scaling, `nRepeats x nFolds` cross-validated Q2, DQ2, AUROC, and BER,
+and the whole-procedure permutation *p*-value (>= 1000 permutations for final
+publication figures).
+
+## Functions used
+
+- Data, drift, and batch: `exampleData()`, `assessDrift()`, `suggested()`,
+  `correctDrift()`, `correctBatch()`
+- QC and preprocessing: `qcMetrics()`, `filterFeatures()`,
+  `normalizeSamples()`, `transformValues()`
+- Imputation: `imputeMissing()`
+- Ordination & supervised models: `fitPCA()`, `fitPLSDA()`, `fitOPLSDA()`
+- Embeddings & results: `embedUMAP()`, `embedTSNE()`, `results()`
+- Model figures (PCA): `plotScores()`, `plotScree()`, `plotQCScores()`,
+  `plotLoadings()`
+- Model figures (supervised): `plotCVScores()`, `plotPermutation()`,
+  `plotSPlot()`, `plotVIP()`
+- Figure data: `plotData()`
+
+## References
+
+- Broadhurst D, Goodacre R, Reinke SN, Kuligowski J, Wilson ID, Lewis MR,
+  Dunn WB (2018) Guidelines and considerations for the use of system
+  suitability and quality control samples in mass spectrometry assays applied
+  in untargeted clinical metabolomic studies. *Metabolomics* 14(6):72.
+  `doi:10.1007/s11306-018-1367-3`
+- Chari T, Pachter L (2023) The specious art of single-cell genomics.
+  *PLOS Comput Biol* 19(8):e1011288. `doi:10.1371/journal.pcbi.1011288`
+- Kobak D, Berens P (2019) The art of using t-SNE for single-cell
+  transcriptomics. *Nat Commun* 10(1):5416. `doi:10.1038/s41467-019-13056-x`
+- Low B, Wang Y, Zhao T, Yu H, Huan T (2024) Closing the knowledge gap of
+  post-acquisition sample normalization in untargeted metabolomics.
+  *ACS Meas Sci Au* 4(6):702–711. `doi:10.1021/acsmeasuresciau.4c00047`
+- Ruiz-Perez D, Guan H, Madhivanan P, Mathee K, Narasimhan G (2020) So you
+  think you can PLS-DA? *BMC Bioinformatics* 21(Suppl 1):2.
+  `doi:10.1186/s12859-019-3310-7`
+- Szymańska E, Saccenti E, Smilde AK, Westerhuis JA (2012) Double-check:
+  validation of diagnostic statistics for PLS-DA models in metabolomics
+  studies. *Metabolomics* 8(Suppl 1):3–16. `doi:10.1007/s11306-011-0330-3`
+- Westerhuis JA, Hoefsloot HCJ, Smit S, Vis DJ, Smilde AK, van Velzen EJJ,
+  van Duijnhoven JPM, van Dorsten FA (2008) Assessment of PLSDA cross
+  validation. *Metabolomics* 4(1):81–89. `doi:10.1007/s11306-007-0099-6`
+
+## Session info
+
+```{r session_info}
+sessionInfo()
+```

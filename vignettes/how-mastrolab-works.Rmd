@@ -1,0 +1,284 @@
+---
+title: "How MastroLab works"
+output: BiocStyle::html_document
+vignette: >
+  %\VignetteIndexEntry{How MastroLab works}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+    collapse = TRUE,
+    comment = "#>"
+)
+```
+
+## What you will learn
+
+Unlike function-by-function tutorials, this page explains MastroLab's structure
+and rules in one place:
+
+1. What inputs are required versus optional, and which methods each optional
+   metadata column makes available.
+2. How one `MastroExperiment` container keeps assay layers, lineage state,
+   internal standards, statistical results, and provenance synchronized.
+3. How processing and statistical verbs select their input layer, enforce scale
+   and order rules, and report actionable preflight diagnostics.
+4. How MastroLab's assessment engine compares candidate methods without leaking
+   biological group labels, how `assessRobustness()` tests multiverse stability,
+   and how `provenance()` becomes `methodsText()`.
+
+## Before you start
+
+Only a numeric feature-by-sample matrix with unique row and column names is
+required to construct a `MastroExperiment`. Nothing is ever guessed from sample
+names or column positions.
+
+| Optional input | Where it lives | What it enables |
+|---|---|---|
+| `sampleType` (`study`, `pooledQC`, `dilutionQC`, `processBlank`, `solventBlank`) | `colData(x)$sampleType` | Broadhurst/mQACC QC metrics, blank filtering, QC-RSC/LOESS/notameSpline/TIGER drift & batch correction, held-out QC assessment |
+| `injectionOrder` | `colData(x)$injectionOrder` | Run-order drift diagnostics (`qcMetrics()`), drift correction (`correctDrift()`), `assessDrift()` |
+| `batch` | `colData(x)$batch` | Between-batch correction (`correctBatch()`), `assessBatch()`, one-step `covariates = "batch"` in `testContrast()` |
+| Measured sample factor (e.g. `osmolality`, `tissueMass`) | `colData(x)$<factor>` | `normalizeSamples(method = "measuredFactor")` and objective factor-agreement ranking in `assessNormalization()` |
+| Internal standards | `altExp(x, "internal_standards")` | IS stability checks, IS-driven normalization (`internalStandard`, `nomis`, `bmis`, `ccmn`, `lipidClassIS`), and IS-driven batch correction (`ruvIS`) |
+| `ionMode` (`positive` / `negative`) & `lipidClass` | `rowData(x)$ionMode`, `rowData(x)$lipidClass` | Separate per-mode normalization/calibration factors and class-matched lipid IS correction |
+
+## The pipeline
+
+```
+                     +-------------------------------------+
+                     |        MastroExperiment (x)         |
+                     |  assays() + colData() + rowData()   |
+                     |  altExp("internal_standards")       |
+                     |  metadata()$mastroRecord            |
+                     +------------------+------------------+
+                                        |
+   1. Drift & QC         checkData() -> assessDrift() -> correctDrift()
+                         -> qcMetrics(from = "driftCorrected") -> filterFeatures()
+                                        |
+   2. Assess (read-only) assessBatch / Normalization / Transformation / Imputation / Pipelines()
+                         (drift / measuredFactor / imputation rank; batch / transform / scaling show numbers)
+                                        |
+   3. Pretreat           mastroPipeline() [SHA-256] -> pretreat()
+                         (appends layers from driftCorrected; keeps IS in step)
+                                        |
+   4. Infer & Validate   testContrast() / testANOVA() | fitPCA() / fitPLSDA()
+                         (steps back past scaling; CV-ANOVA & permutation tests)
+                                        |
+   5. Multiverse         assessRobustness() -> plotRobustnessVolcano()
+                         (shared-prefix tree; K_eff weights; Janus detection)
+                                        |
+   6. Publish            figureSpec() -> saveFigure() | methodsText() | reports
+```
+
+## The data
+
+We construct a minimal `MastroExperiment` from scratch to inspect its internal
+slots, and also load `exampleData()` to see preflight checks, assessment,
+robustness, and `methodsText()` in action.
+
+```{r construct}
+library(MastroLab)
+
+mat <- matrix(
+    c(1200, 2500, 1180, 2620, 1210, 2550),
+    nrow = 2,
+    dimnames = list(c("M1", "M2"), c("S1", "S2", "QC1"))
+)
+sMeta <- data.frame(
+    sampleType = c("study", "study", "pooledQC"),
+    injectionOrder = c(1L, 2L, 3L),
+    batch = c("B1", "B1", "B1"),
+    row.names = c("S1", "S2", "QC1")
+)
+
+xSmall <- MastroExperiment(mat, colData = sMeta, ionMode = "positive")
+xSmall
+```
+
+## Step by step
+
+### 1. Assay layers, lineage state, and custom layers
+
+Every processing verb appends a new assay layer and records its parent layer,
+value `scale`, and cumulative `steps`. At import the `scale` is `"linear"`,
+`"log"`, or `"logRatio"`; transformations can also produce `"power"` or
+`"normalScore"`. Downstream verbs read the newest layer by default (`from = NULL`)
+and refuse invalid scales, such as total-sum normalization on log values.
+Fold-change tests skip `"scaled"` layers (see
+`vignette("statistics-that-hold-up", package = "MastroLab")`).
+
+If you add a matrix manually, declare its scale and state with `declareLayer()`,
+and for a log scale its base (`logBase`): log-scale methods and the names of
+effect columns need it, and nothing assumes it. Free unneeded intermediate
+layers at any time with `dropLayers()`:
+
+```{r layers-and-drop}
+SummarizedExperiment::assay(xSmall, "customLog") <-
+    log2(SummarizedExperiment::assay(xSmall, "raw"))
+xSmall <- declareLayer(
+    xSmall, "customLog", scale = "log", logBase = 2, steps = "transformed",
+    verbose = FALSE
+)
+layers(xSmall)
+
+xSmall <- dropLayers(xSmall, "customLog", verbose = FALSE)
+layers(xSmall)
+```
+
+### 2. Internal standards stay synchronized across five modes
+
+Internal standards live in `altExp(x, "internal_standards")` so they do not
+enter biological PCA or differential tests, and every processing method declares
+a synchronization mode:
+
+- `"sameFactors"`: applies the per-sample analyte dilution factors (or log
+  shifts) to internal standards, covering `pqn`, `mdfc`, `median`, `totalSum`,
+  `mstus`, and `measuredFactor`.
+- `"apply"`: runs the method on `altExp(x, "internal_standards")` in parallel
+  with the analytes, covering the non-`none` drift and scaling methods, every
+  non-`none` transformation except `"alr"` (`"source"`), and the `"batchRatio"`,
+  `"limmaBatch"`, `"combat"`, and `"ruvQC"` batch corrections.
+- `"source"`: uses internal standards to correct analytes, covering `nomis`,
+  `bmis`, `ccmn`, `internalStandard`, `lipidClassIS`, `ruvIS`, and `alr`.
+- `"skip"`: copies internal standards into the new layer without modification on
+  analyte-only methods (the 16 active `imputeMissing()` methods, `quantile`,
+  `classQuantile`, and `eigenMS`), keeping assay layer names aligned.
+- `"none"`: copies both analytes and internal standards into the new layer on
+  the `"none"` baseline of each stage.
+
+### 3. Preflight requirement checks and method cards
+
+Before running any pipeline, `checkData()` and `listMethods(x = ...)` inspect
+your dataset against all `r nrow(MastroLab::listMethods())` registered method
+cards (`methodInfo()`) and explain which methods can run and why others are
+unavailable. On `exampleData()`, `assessDrift()` suggests `"none"`; when
+`assessDrift()` returns `NA` on another dataset, the workflow applies `"loess"`
+as a stated default (not tested on those data), and you should still read
+`results(ex, "assessDrift")$summary` and inspect `plotRunOrder(ex)`:
+
+```{r preflight}
+ex <- exampleData()
+ex <- checkData(ex, verbose = FALSE)
+ex <- assessDrift(
+    ex,
+    candidates = c("none", "linear", "loess"),
+    seed = 42L,
+    verbose = FALSE
+)
+driftMethod <- suggested(ex, "assessDrift")
+if (is.na(driftMethod)) driftMethod <- "loess"
+ex <- correctDrift(ex, method = driftMethod, verbose = FALSE)
+ex <- qcMetrics(ex, from = "driftCorrected", verbose = FALSE)
+head(listMethods("normalization", x = ex)[, c("id", "available", "reason")], 6)
+methodInfo("pqn")$assumptions
+```
+
+### 4. Evidence-based assessment without touching your layers
+
+All `assess*()` verbs run candidate methods on internal copies without mutating
+`assays(ex)`. The checks that rank (`assessDrift()`, `assessNormalization()`
+with a `measuredFactor`, and `assessImputation()` without detection-limit
+censoring) use label-free metrics, paired bootstrap intervals, a 10%
+improvement margin, and two-half agreement to name a method (withholding a
+suggestion as `NA` when `"none"` stays inside the top group despite a >10%
+apparent gain by the best candidate).
+`assessBatch()`, `assessTransformation()`, `assessScaling()`, and
+`assessNormalization()` without a measured factor show their diagnostic numbers
+only and name no method. For each of them, `suggested()` returns `NA`. Here
+`assessTransformation()` prints its decile-SD numbers without naming a method,
+and this example applies `"log"` as this tutorial's default:
+
+```{r assess-and-pretreat}
+ex <- filterFeatures(ex, verbose = FALSE)
+ex <- assessTransformation(
+    ex,
+    candidates = c("log", "glog"),
+    seed = 12L,
+    verbose = FALSE
+)
+results(ex, "assessTransformation")$table[, c("candidate", "decileSDCV")]
+
+pipe <- mastroPipeline(
+    normalizeSamples = "pqn",
+    transformValues = "log"
+)
+ex <- pretreat(ex, pipe, verbose = FALSE)
+```
+
+### 5. From multiverse robustness and provenance to `methodsText()`
+
+Every verb appends one structured entry to `provenance(ex)`. `testContrast()`
+runs declared-contrast statistics, and `assessRobustness()` tests
+cross-pipeline sensitivity. `assessRobustness()` requires at least two distinct
+analyses and takes either a user-specified grid (as below) or
+`passingPipelines` from an `assessPipelines()` result (narrowed by the drift
+check's held-out QC gate when drift varies with at least 5 held-out QCs, and by
+`measuredFactorAgreement` when normalization varies and a `measuredFactor` with
+sufficient study-sample coverage is supplied). `methodsText()` then translates
+the provenance log,
+SHA-256 pipeline digest, and method-card DOIs into manuscript prose and BibTeX:
+
+```{r provenance-to-methods}
+ex <- testContrast(
+    ex, group = "group", contrast = c("treated", "control"), verbose = FALSE
+)
+ex <- assessRobustness(
+    ex,
+    from = "driftCorrected",
+    normalization = c("pqn", "mdfc"),
+    transformation = c("log", "glog"),
+    group = "group",
+    contrast = c("treated", "control"),
+    verbose = FALSE
+)
+
+provenance(ex)[, c("sequence", "verb", "step", "method", "output")]
+methodsText(ex)
+```
+
+## What to look for
+
+- In `layers(x)`, confirm `scale` and `steps` match your scientific intent
+  before running inference or multivariate models.
+- In `listMethods(step, x)`, check the `available` and `reason` columns when a
+  method refuses to run; every requirement failure names the missing metadata or
+  minimum sample count.
+- In `provenance(x)`, verify `warnings` and `seed` columns so stochastic steps
+  and assumption alerts are documented.
+
+## Common pitfalls
+
+- Do not put internal standards inside `assay(x, "raw")` as regular rows: they
+  will distort PQN reference spectra, PCA loadings, and BH multiple-testing
+  counts. Pass `internalStandards = ...` when constructing or importing so they
+  live in `altExp(x, "internal_standards")`.
+- Do not add a transformed matrix to `assays(x)` without `declareLayer()`:
+  MastroLab refuses undeclared layers so linear-scale normalizers cannot run
+  accidentally on log values.
+
+## What to report
+
+Report `layers(x)`, the `mastroPipeline` SHA-256 hash (`pipelineOf(x)$hash`),
+and the narrative plus BibTeX citations returned by `methodsText(x)`.
+
+## Functions used
+
+- Object and layers: `MastroExperiment()`, `exampleData()`, `declareLayer()`,
+  `dropLayers()`
+- Provenance and results: `layers()`, `provenance()`, `results()`,
+  `pipelineOf()`
+- Registry and preflight: `checkData()`, `listMethods()`, `methodInfo()`
+- QC and filtering: `qcMetrics()`, `filterFeatures()`
+- Assessment and drift: `assessDrift()`, `correctDrift()`,
+  `assessTransformation()`, `suggested()`
+- Pipelines and inference: `mastroPipeline()`, `pretreat()`, `testContrast()`,
+  `assessRobustness()`
+- Manuscript text: `methodsText()`
+
+## Session info
+
+```{r session-info}
+sessionInfo()
+```

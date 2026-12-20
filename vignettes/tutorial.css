@@ -1,0 +1,97 @@
+/* The vignettes are built without Bootstrap (`theme: null` in `_output.yml`)
+   to keep the source package small; these are the rules of it that the
+   Bioconductor style relies on. */
+
+*, *:before, *:after {
+    box-sizing: border-box;
+}
+
+body {
+    max-width: 828px;
+    padding: 0 15px;
+    font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+    line-height: 1.43;
+    color: #333;
+}
+
+h1, h2, h3, h4, h5, h6 {
+    font-weight: 500;
+    line-height: 1.1;
+}
+
+h1.title {
+    font-size: 38px;
+}
+
+h4.date, h4.author {
+    font-weight: 700;
+}
+
+a {
+    color: #337ab7;
+    text-decoration: none;
+}
+
+a:hover, a:focus {
+    color: #23527c;
+    text-decoration: underline;
+}
+
+code {
+    padding: 2px 4px;
+    font-size: 90%;
+    background-color: rgba(0, 0, 0, 0.04);
+    border-radius: 4px;
+}
+
+pre {
+    line-height: 1.43;
+    border-radius: 4px;
+}
+
+pre code {
+    border-radius: 0;
+}
+
+img {
+    max-width: 100%;
+    height: auto;
+}
+
+table {
+    width: 100%;
+    max-width: 518px;
+    border-collapse: collapse;
+    border-spacing: 0;
+}
+
+th, td {
+    padding: 5px 8px;
+    line-height: 1.43;
+    text-align: left;
+    vertical-align: top;
+    border-top: 1px solid #ddd;
+}
+
+thead th {
+    vertical-align: bottom;
+    border-top: 0;
+    border-bottom: 2px solid #ddd;
+}
+
+@media screen and (max-width: 991px) {
+    table {
+        min-width: 100%;
+        margin-left: 0;
+        margin-right: 0;
+    }
+}
+
+ul, ol {
+    margin-top: 0;
+    margin-bottom: 10px;
+}
+
+ul ul, ul ol, ol ul, ol ol {
+    margin-bottom: 0;
+}

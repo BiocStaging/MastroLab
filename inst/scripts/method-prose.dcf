@@ -1,0 +1,1498 @@
+key: drift:none
+oneSentence: Leaves intensities unchanged while recording an explicit
+        decision not to apply intra-batch drift correction.
+whenToUse: Use when QC run-order plots (`plotRunOrder(x)`) show
+        flat trajectories and low QC RSD, or as the explicit
+        no-correction baseline during method assessment. Avoid when
+        systematic intensity decay or rise is visible across
+        injections.
+howItWorks: Returns the input matrix `X` unchanged (`X_out = X`) and
+        logs `method = "none"` under step `"drift"`.
+evidenceNote: No-correction baseline included in every drift assessment
+        so drift smoothers must outperform doing nothing on held-out
+        pooled QCs (QC reporting framework: Broadhurst et al. 2018).
+
+key: drift:linear
+oneSentence: Removes linear within-batch run-order drift per feature
+        using log-scale ordinary least squares fitted on pooled QCs, or on
+        study samples when pooled QCs are absent.
+whenToUse: Use when signal drifts monotonically across a batch, when
+        pooled QCs per batch are too few for splines (3-6 QCs), or with
+        `fitOn = "study"` in QC-free runs. When the fitting samples include
+        study samples of two or more groups, `"linear"` refuses a severely
+        confounded run order. From the
+        run order, it computes the expected share of a constant group
+        difference removed, warns when expected loss exceeds 10%, and
+        reports the figure in `verbose = TRUE` output and
+        `methodsText()`. Avoid when drift is strongly curved.
+howItWorks: Within each batch, fits `log2(y_ij) = alpha_i + beta_i *
+        injectionOrder_j + e_ij` on `fitOn` via
+        `MetaboCoreUtils::fit_lm()`. It then subtracts `beta_i *
+        (injectionOrder_j - mean_fit)` (`MetaboCoreUtils::adjust_lm()`)
+        and exponentiates back when input is linear.
+evidenceNote: Wehrens et al. (2016) evaluated batch-wise linear
+        run-order models across three Arabidopsis LC-MS and GC-MS
+        datasets, finding that QC-based fits perform well when enough
+        QCs are present and study-sample fits correct more features.
+
+key: drift:loess
+oneSentence: Fits a within-batch local polynomial curve (QC-RLSC)
+        through pooled QC injections to remove smooth non-linear drift
+        in analytical signal.
+whenToUse: Use when pooled QCs (`>= 8` per batch ideal) bracket study
+        injections and show smooth non-linear sensitivity drift. It runs
+        with 3 or more QCs per batch. The default local quadratic
+        (`degree = 2`) needs at least 6 QC values in a batch; with 3 to
+        5 the fit is a local line. A feature with fewer than 3 QC values
+        in a batch has no trend removed there, and every fallback is
+        counted in one warning. Avoid unbracketed runs.
+howItWorks: Within each batch, fits `stats::loess(log2(y) ~
+        injectionOrder, span = span, degree = degree)` on `fitOn` QCs,
+        clamps study injection orders outside `[min(QC), max(QC)]` to
+        boundary QCs to prevent edge blow-up, and removes the curve
+        minus the median of the fitted QC values. Where a position is
+        equidistant from its neighboring QCs, `stats::loess` gives the
+        farthest of them weight zero, and the local fit can break down.
+        The span is therefore widened just enough that enough QCs keep a
+        positive weight for the polynomial. A fit that `stats::loess`
+        reports as numerically unstable removes no trend. Widened and
+        unstable fits are both counted in the fallback warning, and the
+        log records the spans and degrees used (`spanUsed`,
+        `degreeUsed`) next to the requested ones.
+evidenceNote: MastroLab's base-R local-polynomial QC-RLSC drift smoother
+        (Dunn et al. 2011); requires no optional package dependencies.
+        Salanon et al. (2026) evaluated LOESS alongside ComBat on a
+        large-scale serum metabolomics dataset.
+references: 10.1007/s11306-026-02453-1
+
+key: drift:tGAM
+oneSentence: Fits a within-batch thin-plate regression spline with
+        heavy-tailed scaled-t errors (`mgcv::scat`) on pooled QCs to remove
+        smooth non-linear drift while resisting QC outlier spikes.
+whenToUse: Use when pooled QCs (`>= 4` per batch; `>= 8` recommended) show
+        non-linear drift or isolated outlier spikes. `assessDrift()` compares
+        it only when it is named in `candidates`, because its repeated
+        fitting takes most of the run time. Do not fit on study
+        samples spanning two or more groups: `correctDrift()` refuses with
+        `mastro_error_assumption` because a curve fitted to study samples
+        across groups removes biological differences that follow the run
+        order. Without pooled QCs, use `method = "linear"` with
+        `fitOn = "study"` or skip drift correction with `method = "none"`.
+howItWorks: Within each batch, fits a scaled-t generalized additive
+        model (Vynck et al. 2026) via `mgcv::gam(log2(y) ~ s(order, k =
+        kUse, bs = "tp"), family = mgcv::scat(), method = "REML",
+        control = mgcv::gam.control(nthreads = 1L))` per feature on the
+        `fitOn` pooled QCs (subtracting the fitted log-scale curve
+        directly on log layers and exponentiating back on linear layers).
+        The basis dimension is capped at `kUse = min(k, max(3L, nUniq -
+        2L))` (default `k = 10L`, `minFit = 4L`). Constant rows return
+        zero trend. Predictions outside the fitting run-order range are
+        clamped to boundary values. Rows with fewer than `minFit`
+        distinct finite fitting positions or non-converged fits are left
+        uncorrected and reported in one classed warning, without
+        exposing raw `mgcv` warnings. Group labels are never included in
+        the smoothing model (`usesLabels = FALSE`).
+missingValues: accepted without prior imputation; a feature with
+        fewer than `minFit` (default 4) distinct finite fitting
+        positions in a batch keeps its input values there
+        (`mastro_warning_requirement`).
+evidenceNote: Fits a REML-penalized thin-plate regression spline with
+        `mgcv::scat()` scaled-t error family per feature and batch on
+        pooled QCs, leaving under-supported or non-converged rows
+        uncorrected with a warning.
+
+key: drift:qcRSC
+oneSentence: Corrects within-batch non-linear signal drift with a cubic
+        smoothing spline whose smoothing parameter is chosen by
+        leave-one-out cross-validation on pooled QCs.
+whenToUse: Use as the primary spline drift corrector when `pmp` is
+        installed and pooled QCs (`>= 8` per batch recommended) bracket
+        every batch. It needs at least `minQC` (default and minimum 4,
+        the fewest pmp's spline can be fitted to) QCs in every batch and
+        refuses the run otherwise.
+howItWorks: Calls `pmp::QCRSC()` in log space across `injectionOrder`
+        per batch, optimizing `spar` by LOO-CV across pooled QCs so
+        smooth curves are chosen without manual span tuning (Kirwan et
+        al. 2013). Every sample is divided by its batch's curve and
+        multiplied by the feature's median over the pooled QCs (the
+        `fitOn` samples). By contrast, pmp itself would use every
+        sample, so a sample outside the fit would move all others.
+        Rescaling to the pooled-QC median brings every batch to one
+        level: between-batch shifts are removed together with drift, and
+        the layer is recorded as drift- and batch-corrected. Missing
+        values are accepted, but a feature
+        with fewer than `minQC` observed QC values in a batch keeps its
+        input values in that batch (pmp would return `NA` there), and
+        such feature-batches are counted in one warning.
+missingValues: accepted; a feature with fewer than `minQC` observed
+        pooled-QC values in a batch is left uncorrected in that batch
+        (`mastro_warning_requirement`).
+evidenceNote: Wraps `pmp::QCRSC()` for within-batch cubic smoothing
+        spline drift and batch alignment (Kirwan et al. 2013, 2014);
+        Kirwan et al. (2014) applied QC-RSC to the 8-batch MTBLS79 DIMS
+        dataset.
+references: 10.1038/sdata.2014.12
+pipeline: Run early on a `"linear"` layer (such as `raw`, before
+        `transformValues()`, `imputeMissing()`, and `scaleFeatures()`).
+        Sets both `driftCorrected` and `batchCorrected` in `layers(x)`.
+
+key: drift:notameSpline
+oneSentence: Fits a log-space cubic smoothing spline on pooled QCs and
+        retains the correction per feature only when both QC RSD and
+        D-ratio improve.
+whenToUse: Use when `notame` is installed and you want an automatic
+        per-feature quality gate preventing spline overfitting on
+        stable features. Avoid without pooled QCs.
+howItWorks: Delegates to `notame::correct_drift()` per batch, fitting a
+        CV-tuned cubic smoothing spline in log space on QC
+        `injectionOrder` and reverting features where post-correction
+        QC RSD or D-ratio worsens (Klåvus et al. 2020). `notame` needs
+        at least 4 QCs in a batch, so `correctDrift()` refuses a run in
+        which any batch has fewer. Given fewer fitting samples at run
+        time (when assessment holds QCs out), that batch is left
+        uncorrected and named in a warning, and the step stops when no
+        batch has 4.
+evidenceNote: Introduced as part of the `notame` non-targeted LC-MS
+        workflow (Klåvus et al. 2020) with a per-feature quality gate
+        against overcorrection.
+pipeline: Run early on a `"linear"` layer (such as `raw`, before
+        `transformValues()`, `imputeMissing()`, and `scaleFeatures()`).
+
+key: drift:clusterDrift
+oneSentence: Clusters features with shared within-batch drift shapes
+        and corrects each cluster with a shared spline trajectory via
+        `batchCorr`.
+whenToUse: Use when many features experience coordinated ion-source
+        fouling or chromatographic drift and individual feature QC
+        traces are noisy (`batchCorr` installed; complete matrix
+        required). Every batch must start and end with a pooled QC.
+howItWorks: Calls `batchCorr::correctDrift()` per batch, clustering
+        standardized QC trajectories (`G` clusters) and dividing
+        features by their cluster's drift curve (Brunius et al. 2016).
+        Requires at least 2 active features per ion mode and a pooled
+        QC as both the first and the last injection of every batch.
+        `batchCorr` needs at least 3 fitting QCs in a batch: a batch
+        with fewer is left uncorrected and named in a warning, and the
+        step stops when no batch has at least 3.
+evidenceNote: In Brunius et al. (2016), cluster-based within-batch drift
+        correction lowered median QC feature CV across three LC-MS
+        batches from 20.5% to 18.7% (and to 15.1% after subsequent
+        feature removal).
+missingValues: requires a complete matrix (`allowsNA = FALSE`); filter to
+        complete features (`filterFeatures()`) or run a linear-scale
+        `imputeMissing()` step first.
+pipeline: Run on a complete linear layer (after filtering to complete
+        features or running a linear-scale `imputeMissing()` step), before
+        `transformValues()` and `scaleFeatures()`.
+
+key: drift:qcRFSC
+oneSentence: Trains a per-feature random forest on pooled QC injection
+        order (`statTarget`) to remove smooth or step-like analytical
+        drift.
+whenToUse: Use when drift includes abrupt jumps within or across
+        batches and dense pooled QCs are available (`statTarget`
+        installed; complete matrix required). The first and the last
+        injection of the run must be pooled QCs. Implements the
+        random-forest signal correction (`QCRFSC`) of Luan et al. (2018).
+howItWorks: Wraps `statTarget::shiftCor(MLmethod = "QCRFSC", ntree =
+        ntree)`: per feature, a random forest of intensity on run
+        position is trained on the `fitOn` samples over the whole run,
+        and every sample is divided by the forest's prediction (Luan et
+        al. 2018). `statTarget` recognizes QCs by the text "QC" in
+        sample names, so MastroLab writes its input with sample names it
+        controls, in which exactly the `fitOn` samples carry that text.
+        Because `statTarget` rescales every feature to 1000, MastroLab
+        multiplies its output by the feature's median over the `fitOn`
+        samples divided by 1000. The forest spans the run across
+        batches, so between-batch steps are removed together with drift
+        and the layer is recorded as drift- and batch-corrected.
+        Any feature not returned by `statTarget::shiftCor` is left
+        uncorrected and named in a warning.
+evidenceNote: Wraps `statTarget::shiftCor(MLmethod = "QCRFSC")` to train
+        a per-feature random forest on pooled-QC injection order across
+        the run and rescale output back to each feature's pooled-QC
+        median.
+missingValues: requires a complete matrix (`allowsNA = FALSE`); filter to
+        complete features (`filterFeatures()`) or run a linear-scale
+        `imputeMissing()` step first.
+pipeline: Run on a complete linear layer (after filtering to complete
+        features or running a linear-scale `imputeMissing()` step), before
+        `transformValues()` and `scaleFeatures()`. Sets both
+        `driftCorrected` and `batchCorrected`.
+
+key: drift:tiger
+oneSentence: Eliminates intra- and inter-batch technical variation
+        using a stacked ensemble of random forests trained on
+        correlated features in pooled QCs (`TIGERr`).
+whenToUse: Use on multi-batch cohorts with complete (or imputed)
+        positive intensities and pooled QCs in every batch when
+        `TIGERr` is installed (TIGERr needs 2 QCs in every batch;
+        `correctDrift()` refuses a run in which a batch has fewer). Avoid
+        on sparse matrices with missing values.
+howItWorks: Uses `TIGERr::compute_targetVal()` and
+        `TIGERr::select_variable()` on the `fitOn` samples (pooled QCs)
+        and fits stacked random-forest ensembles serially in-process
+        with `randomForest::randomForest()` so every sample (QCs
+        included) is corrected reproducibly under one `seed` (Han et
+        al. 2022). The predictor features are selected from the training
+        samples only, so what is applied to a sample never depends on
+        other samples outside `fitOn`. The target values are feature
+        means over the QCs of all batches, so between-batch shifts are
+        removed together with drift and the layer is recorded as drift-
+        and batch-corrected.
+evidenceNote: Compared against four methods (NF, LOESS, SERRF and WaveICA)
+        across three human cohorts in Han et al. (2022), and evaluated alongside
+        QC-based drift and batch correction methods in Märtens et al.
+        (2023).
+references: 10.3390/metabo13050665
+missingValues: requires a complete matrix (`allowsNA = FALSE`); filter to
+        complete features (`filterFeatures()`) or run a linear-scale
+        `imputeMissing()` step first.
+pipeline: Run on a complete linear layer (after filtering to complete
+        features or running a linear-scale `imputeMissing()` step), before
+        `transformValues()` and `scaleFeatures()`. Sets both
+        `driftCorrected` and `batchCorrected`.
+
+key: batch:none
+oneSentence: Leaves intensities unchanged while recording an explicit
+        decision not to apply inter-batch adjustment.
+whenToUse: Use for single-batch studies, or when batch will be modeled
+        in `testContrast()` rather than subtracted from intensities.
+howItWorks: Returns `X` unchanged and logs `method = "none"` under step
+        `"batch"`.
+evidenceNote: No-correction baseline included in every batch assessment
+        so batch adjusters can be inspected alongside uncorrected
+        intensities (QC reporting framework: Broadhurst et al. 2018).
+
+key: batch:batchRatio
+oneSentence: Aligns batches by scaling each feature in each batch
+        relative to concurrent pooled QCs or reference materials (or
+        study medians in balanced QC-free runs).
+whenToUse: Use as the primary label-free batch aligner whenever pooled
+        QCs or reference materials were measured in every batch,
+        especially when biological groups are unbalanced or confounded
+        across batches. Requires at least 3 pooled QCs per batch under
+        the default `fitOn = "pooledQC"`, or at least 1 anchor sample
+        per batch when `fitOn` is `"reference"` or `"study"`.
+howItWorks: For feature `i` in batch `b`, computes `m_ib = median(X[i,
+        fitOn_b])` over the anchors of batch `b`. On linear scale, it
+        sets `X'[i, b] = X[i, b] * (M_i / m_ib)`, where the target `M_i`
+        is the geometric mean of the batch medians `m_ib` with equal
+        weight per batch. On log scale it subtracts `m_ib - M_i`, with
+        `M_i` the arithmetic mean of the log batch medians (the same in
+        every log base). Both forms agree exactly when every batch has
+        an odd number of observed anchors; with an even anchor count the
+        median averages the two middle values on the scale of the layer
+        (arithmetic vs geometric), so the linear and log forms can
+        differ. A batch without anchor samples is refused.
+evidenceNote: Yu et al. (2023) evaluated a reference-material ratio
+        method (dividing study values by concurrently profiled reference
+        materials within each batch, including under batch-group
+        confounding); MastroLab's `batchRatio` estimator is the
+        package's own equal-weight batch geometric-mean target rescaling
+        across batch anchor medians.
+
+key: batch:limmaBatch
+oneSentence: Subtracts additive linear batch offsets on log-transformed
+        intensities via `limma::removeBatchEffect()`.
+whenToUse: Use on log-transformed multi-batch data (especially when
+        pooled QCs are absent and batches are balanced) for PCA/heatmap
+        visualization. Avoid passing `group` before univariate tests.
+howItWorks: Fits a per-feature linear model on `log` intensities via
+        `limma::removeBatchEffect()` and subtracts estimated batch
+        coefficients. When `group` is passed, flags `usesLabels = TRUE`
+        and warns per Nygaard et al. (2016).
+evidenceNote: Standard linear batch model across transcriptomics
+        (Ritchie et al. 2015), metabolomics (Wehrens et al. 2016) and
+        proteomics (Hui et al. 2025).
+references: 10.1093/biostatistics/kxv027, 10.1007/s11306-016-1015-8,
+        10.1093/bib/bbaf168
+
+key: batch:combat
+oneSentence: Adjusts batch location and scale shifts on complete
+        log-transformed data using empirical Bayes shrinkage across
+        features (`sva::ComBat`).
+whenToUse: Use on complete (imputed or complete-feature)
+        log-transformed data with balanced study designs (`>= 2`
+        samples per batch) when `sva` is installed. Avoid when batches
+        and biological groups are confounded.
+howItWorks: Standardizes features, estimates per-batch mean and
+        variance parameters shrunk toward cross-feature empirical Bayes
+        priors (`sva::ComBat`), and rescales residuals (Johnson et al.
+        2007).
+evidenceNote: Wraps `sva::ComBat()` for empirical-Bayes batch adjustment
+        on complete log layers. Salanon et al. (2026) reported a
+        bias-precision trade-off between ComBat and LOESS on serum data;
+        Hui et al. (2025) showed sensitivity to batch-associated
+        missingness in proteomics; Nygaard et al. (2016) showed that
+        adjusting with a group covariate before linear modeling inflates
+        false positives in unbalanced designs.
+references: 10.1007/s11306-026-02453-1, 10.1093/bib/bbaf168,
+        10.1093/biostatistics/kxv027
+pipeline: Run after any `correctDrift()`, sample normalization, and
+        `transformValues()` on a complete `"log"` layer (filter to
+        complete features or run `imputeMissing()` first when `NA`s are
+        present), and before `scaleFeatures()`.
+
+key: batch:ruvIS
+oneSentence: Estimates and removes latent unwanted technical factors on
+        continuous log data using spiked internal standards as negative
+        controls (RUV-2, implemented in MastroLab).
+whenToUse: Use on complete log data when internal standards (`>= k`)
+        are present in `altExp(x, "internal_standards")`, including
+        when batch boundaries are unrecorded or drift is complex.
+howItWorks: MastroLab's own implementation of RUV-2 with the internal
+        standards as negative controls (De Livera et al. 2012, 2015);
+        no other package is called. The first `k` left singular vectors
+        `W` of the mean-centered continuous log internal-standard
+        intensities (unaffected by biology) form the unwanted factors.
+        Each analyte's coefficients on `W` are estimated by least
+        squares, and `W` times them is subtracted from the log analyte
+        intensities without rounding continuous values. With an
+        intercept and no factor of interest this equals
+        `ruv::RUV2(..., Z = 1)`.
+evidenceNote: MastroLab's continuous log-scale implementation of RUV-2
+        using internal standards as negative controls; its factor
+        estimate `W` matches that of `ruv::RUV2()` with an intercept and
+        no factor of interest without integer rounding.
+references: 10.1021/ac302748b
+pipeline: Run after any `correctDrift()`, sample normalization, and
+        `transformValues()` on a complete `"log"` layer (filter to
+        complete features or run `imputeMissing()` first when `NA`s are
+        present), and before `scaleFeatures()`.
+
+key: batch:ruvQC
+oneSentence: Removes latent intra- and inter-batch unwanted variation
+        on continuous log data using repeated pooled QC injections
+        (`ruv::RUVIII`) without biological labels.
+whenToUse: Use on complete log data with `>= k + 2` pooled QCs (`ruv`
+        installed) when technical factors span known or unknown
+        batches. Label-free (`usesLabels = FALSE`).
+howItWorks: Builds a replicate matrix `M` assigning all `pooledQC`
+        columns to one technical replicate group and runs
+        `ruv::RUVIII()` with every feature as a control to estimate and
+        subtract `k` unwanted factors from replicate residuals (RUV-III,
+        introduced by Molania et al. 2019). Because every feature is
+        treated as a control, any biological variation that lies along
+        the removed factors is removed with them; Molania et al. (2019)
+        reported good results in many cases when using all genes as
+        negative controls, alongside an unfavorable case that failed to
+        produce a reasonable relative log expression (RLE) plot.
+evidenceNote: Estimates unwanted variation from pooled-QC technical
+        replicates (`ruv::RUVIII`) without using biological group labels
+        or explicit batch boundaries (Molania et al. 2019).
+pipeline: Run after any `correctDrift()`, sample normalization, and
+        `transformValues()` on a complete `"log"` layer (filter to
+        complete features or run `imputeMissing()` first when `NA`s are
+        present), and before `scaleFeatures()`.
+
+key: batch:eigenMS
+oneSentence: Removes systematic residual trends on complete log data
+        via singular value decomposition after fitting biological group
+        effects (`ProteoMM`).
+whenToUse: Use only in label-aware workflows on complete log data when
+        neither QCs nor internal standards exist and `group` labels are
+        known (`ProteoMM` installed). Do not compare it head to head
+        with label-free methods.
+howItWorks: Fits group ANOVA effects and finds the significant bias
+        trends of the residuals by permutation (`ProteoMM::eig_norm1`),
+        then subtracts them while preserving row dimensions
+        (`ProteoMM::eig_norm2`; Karpievitch et al. 2009, 2014). The
+        permutation uses the random-number generator, so on borderline
+        data the number of trends removed can change with the seed. It
+        does not use the batch column; samples without a group label
+        (pooled QCs, blanks) are copied unchanged and named in a
+        warning.
+evidenceNote: Wraps `ProteoMM::eig_norm1()` and `eig_norm2()` and stamps
+        `usesLabels = TRUE` because biological group labels enter the
+        ANOVA step; Karpievitch et al. (2014) evaluated EigenMS on LC-MS
+        serum metabolomics data.
+references: 10.1093/bioinformatics/btp426
+pipeline: Run after any `correctDrift()`, sample normalization, and
+        `transformValues()` on a complete `"log"` layer (filter to
+        complete features or run `imputeMissing()` first when `NA`s are
+        present), and before `scaleFeatures()`.
+
+key: normalization:none
+oneSentence: Leaves sample intensities unnormalized while recording an
+        explicit normalization decision.
+whenToUse: Use for pre-normalized inputs (e.g. urine diluted to
+        constant osmolality pre-acquisition) or as the baseline
+        comparator during assessment.
+howItWorks: Returns `X` unchanged with unit linear factors (1) or zero
+        log shifts (0).
+evidenceNote: No-normalization baseline; Low et al. (2024) showed
+        that post-acquisition sample normalization methods can introduce
+        bias and perform worse than pre-normalized data when biological
+        regulation is unbalanced.
+
+key: normalization:pqn
+oneSentence: Divides each sample by the median quotient of its feature
+        intensities relative to a reference spectrum (Dieterle et al.
+        2006), checked by the symmetry factor.
+whenToUse: Default normalizer for biofluids, plasma, serum, urine and
+        extracts when `>= 20` active features per ion mode are measured and
+        most features are not unidirectionally regulated. Needs neither pooled
+        QCs nor a control group: the default `reference = "all"` builds the
+        reference spectrum from all active non-blank samples (or pass
+        `reference = "pooledQC"` or `"study"`). If the sampling-aware
+        symmetry-factor diagnostic warns, do not switch methods on that
+        warning alone; inspect with `assessNormalization()` and
+        `plotSymmetry()`, use `measuredFactor` when physiological dilution is
+        measured, or compare `"pqn"` against `"mdfc"` in
+        `assessRobustness()`.
+howItWorks: Separately per ion mode, computes the reference spectrum
+        `r_i = median(X[i, fitOn])` (excluding `processBlank` and
+        `solventBlank` under the default `reference = "all"`). From
+        per-feature quotients `q_ij = X_ij / r_i`, it takes sample
+        dilution factor `f_j = median_i(q_ij)` and sets `X'_ij = X_ij /
+        f_j` (subtraction on log scale). Requires at least 20 active features
+        per ion mode (including inside `featureSubset`). The per-sample usable
+        quotient counts are recorded in `provenance(x)` (`quotientSupport`),
+        printed when `verbose = TRUE`, and any sample with fewer than 5 valid
+        quotients is named in a warning.
+evidenceNote: In Di Guida et al. (2016), PQN and total-sum normalization
+        showed minimal univariate difference (81 vs 80 of 96 modified
+        features detected at 0% false positives without imputation,
+        transformation, or scaling), with PQN recommended over total-sum
+        when a few abundant features change strongly; Tseng et al.
+        (2025) identified PQN and LOESS-QC as top methods for QC feature
+        consistency in metabolomics and lipidomics. MastroLab applies PQN
+        separately per ion mode (the normalization-before-merging workflow
+        examined on urinary FT-ICR-MS data in Brix et al. 2024).
+references: 10.1021/acs.analchem.3c01380, 10.1007/s11306-025-02297-1,
+        10.1007/s11306-016-1030-9
+
+key: normalization:mdfc
+oneSentence: Estimates each sample's dilution factor from the
+        kernel-density peak (mode) of log2 fold changes relative to the
+        reference spectrum.
+whenToUse: Consider when independent evidence (such as `plotSymmetry()`,
+        biological design, or comparison with a measured dilution factor)
+        indicates unbalanced up- or down-regulation and the mode of
+        the log2 quotients is still formed by unchanged features. A fixed share
+        of unchanged features does not guarantee this (for example, 40%
+        unchanged features alongside 60% shifted together still biases the
+        mode toward the shifted group); do not switch to `mdfc` on a
+        symmetry-factor warning alone. Like PQN, MDFC needs neither pooled QCs
+        nor a control group (the default `reference = "all"` uses all active
+        non-blank samples). On balanced cohorts with modest fold changes,
+        `pqn` is a simpler default; fixed-bandwidth mode estimation can be
+        noisier when few features are measured or fold-change distributions
+        are broad.
+howItWorks: Computes `z_ij = log2(X_ij / r_i)` against reference `r_i`,
+        built over all active non-blank samples by default. Assumes the
+        density mode of `z_j` is formed by unchanged features, requires at
+        least 20 active features per ion mode, finds the modal log2 fold
+        change via `stats::density(z_j, bw = 0.30)` (fixed bandwidth, not
+        label-tuned), records per-sample usable quotient counts
+        (`quotientSupport`, printed when `verbose = TRUE`), and divides by
+        `2^mode_j` (Yu & Huan 2022; Low et al. 2024).
+evidenceNote: Estimates per-sample dilution from the mode of
+        log2 quotients (`bw = 0.30`); Low et al. (2024) evaluated MDFC
+        alongside five other sample normalizers under balanced and
+        unbalanced regulation.
+references: 10.1021/acsmeasuresciau.4c00047
+
+key: normalization:median
+oneSentence: Scales each sample by its median intensity computed over
+        nearly complete features (`>= 95%` observed across all samples)
+        so missingness cannot bias factors.
+whenToUse: Use as a simple robust alternative to PQN when feature
+        completeness is high. Avoid on heavily left-censored subsets
+        without completeness filtering.
+howItWorks: Median normalization (Craig et al. 2006) restricted to
+        features observed in `>= minDetection` (0.95) of all samples
+        being normalized, not only the reference samples. It computes
+        sample medians `m_j`, rescales `f_j = m_j / median(m_fitOn)`,
+        and divides `X` by `f_j` (subtracts the shift on a log layer). A
+        sample whose median rests on fewer than 5 values is named in a
+        warning.
+evidenceNote: Scales each sample by its median intensity over features
+        meeting `minDetection`, preventing sparse-feature censoring from
+        biasing sample factors; Low et al. (2024) evaluated median
+        normalization alongside five other sample normalizers under
+        balanced and unbalanced regulation.
+references: 10.1021/acsmeasuresciau.4c00047
+missingValues: features observed in fewer than `minDetection` of all
+        samples are left out of the factor estimate; no imputation is
+        needed.
+
+key: normalization:totalSum
+oneSentence: Divides each sample on the linear scale by its total
+        intensity sum relative to the median sample sum.
+whenToUse: Use only as a constant-sum baseline on linear data; rarely
+        optimal because a few abundant peaks dominate the sum (Low et
+        al. 2024). Never run on log-transformed data.
+howItWorks: Constant-sum normalization (Craig et al. 2006): computes
+        `s_j = sum_i(X_ij)` on linear intensities over the features
+        observed in every sample (after any `featureSubset`), `f_j = s_j
+        / median(s_fitOn)`, and `X'_ij = X_ij / f_j`. The number of
+        features summed is recorded in the provenance; the run stops
+        when no feature is complete.
+evidenceNote: Constant-sum baseline computed over features observed in
+        every sample; Low et al. (2024) evaluated sum normalization
+        alongside five other sample normalizers and showed sensitivity to
+        unbalanced regulation and large abundant-peak changes.
+references: 10.1021/acsmeasuresciau.4c00047
+missingValues: only features observed in every sample enter the sum, and
+        the run stops (`mastro_error_requirement`) when there is none.
+        Filter sparse features or samples first, or name complete
+        features with `featureSubset`.
+
+key: normalization:mstus
+oneSentence: Normalizes linear sample intensities by the sum of
+        consistently detected ('useful') features (`>= 90%` detection
+        across samples).
+whenToUse: Use on linear urinary or GC-MS profiles (covering TUPA/TDPA)
+        where erratic xenobiotic peaks would distort `totalSum`. Never
+        run on log data.
+howItWorks: Selects features detected in `>= minDetection` (0.90) of
+        all samples being normalized, sums their linear intensities per
+        sample, and divides by relative sum factors (Warrack et al.
+        2009).
+evidenceNote: Sums linear intensities per sample over features detected
+        in at least `minDetection` (default `0.90`) of samples; Nam et
+        al. (2020) evaluated a useful-peak-area MSTUS variant (TUPA) on
+        54 urine GC×GC-TOFMS profiles.
+references: 10.3390/metabo10090376
+
+key: normalization:measuredFactor
+oneSentence: Normalizes each sample by an independently measured
+        physical or physiological quantity such as osmolality, specific
+        gravity, sample weight, protein, DNA, or cell count.
+whenToUse: Preferred whenever a valid sample-amount measurement exists
+        in `colData(x)` (e.g. urinary osmolality/specific gravity,
+        tissue weight, cell DNA/protein, DBS hemoglobin). Creatinine
+        triggers a confounding warning.
+howItWorks: Extracts `factorColumn` (multiplying columns when two are
+        supplied, such as `c("sampleWeight", "proteinContent")`) or
+        `factorFeature`. Computes `f_j = v_j / median(v_fitOn)` and
+        divides `X` by `f_j`. Setting `alreadyApplied = TRUE` logs
+        pre-acquisition dilution without dividing again. For a column
+        named `"specificGravity"`, refractometer readings in (1.000,
+        1.100] are transformed internally to urinary solute excess
+        `SG - 1` before scaling (and before multiplying with any other
+        column). Values equal to 1.000 receive no factor (`NA`) with a
+        warning, and values < 1.000 or > 1.100 stop with an error naming
+        the accepted form. With no `factorColumn`, the first
+        measured-factor column present in `colData(x)` is used, named in
+        the message and recorded in the provenance. A sample with a
+        missing or non-positive factor cannot be normalized: its values
+        become `NA` and it is named in a warning.
+evidenceNote: In urine (Chetwynd et al. 2016), normalizing to
+        osmolality, creatinine or total signal after the analysis left
+        the samples separated by their dilution rather than by the
+        individual. In that study, only normalizing to osmolality
+        before the analysis separated them by source. Osmolality-based
+        normalization gave the
+        best results, but a specific dilution before the analysis
+        outperformed post-acquisition normalization (Mervant et al.
+        2021). Specific gravity or PQN were more reliable than
+        creatinine (Rosen Vollmar et al. 2019).
+references: 10.1007/s11306-020-01758-z, 10.3390/metabo9100198
+
+key: normalization:internalStandard
+oneSentence: Normalizes analytes against one named spiked internal
+        standard, a feature-to-standard map, or the geometric mean of
+        same-mode internal standards.
+whenToUse: Use in targeted or semi-targeted assays when spiked internal
+        standards in the same ion mode reliably track extraction
+        recovery and injection volume.
+howItWorks: Matches standards in `altExp(x, "internal_standards")`
+        within the same `ionMode`, computes `f_j = IS_j /
+        median(IS_fitOn)` (preserving native intensity scale rather than
+        leaving raw ratios), and adjusts analytes. With `standardMap`, a
+        feature mapped to a standard that is not measured in its ion
+        mode stops the run, and features without an entry are left
+        unchanged and named in a warning.
+evidenceNote: Single- or mapped-standard analytical chemistry
+        normalization (Sysi-Aho et al. 2007); requires chemically
+        representative standards.
+
+key: normalization:bmis
+oneSentence: Assigns each analyte to the same-mode internal standard
+        that achieves the largest pooled-QC RSD reduction (`>= 10%`
+        relative improvement).
+whenToUse: Use in untargeted LC-MS with multiple spiked internal
+        standards per ion mode and repeated `pooledQC` injections in
+        every batch (at least 3 per batch).
+howItWorks: Evaluates every candidate internal standard across `fitOn`
+        (`pooledQC`) injections per analyte and applies the standard
+        minimizing QC RSD whenever relative RSD improvement meets
+        `minImprovement = 0.10`; otherwise leaves the analyte
+        unadjusted (Boysen et al. 2018).
+evidenceNote: For each analyte, evaluates every active same-mode
+        internal standard across `fitOn` pooled QCs and applies the
+        standard minimizing QC RSD when relative improvement reaches
+        `minImprovement = 0.10`, leaving other analytes unadjusted.
+
+key: normalization:nomis
+oneSentence: Models systematic technical error per analyte as a
+        ridge-stabilized multiple linear combination of all same-mode
+        log internal standards (Sysi-Aho et al. 2007).
+whenToUse: Use when multiple internal standards span diverse retention
+        times and ionization behaviors across an ion mode.
+howItWorks: Regresses centered log2 analyte intensities onto centered
+        log2 internal-standard profiles `Z` (`beta_i = (Z'Z +
+        ridge*I)^-1 Z' y_i`) and subtracts `Z %*% beta_i`
+        (exponentiating back on linear layers). A feature with fewer
+        observed fitting values than the number of standards plus 2 is
+        left unchanged and named in a warning.
+evidenceNote: Introduced by Sysi-Aho et al. (2007) on lipidomics
+        profiles; fits the ridge-regularized multi-standard log-linear
+        regression model across all same-mode internal standards.
+
+key: normalization:lipidClassIS
+oneSentence: Normalizes each lipid species by the spiked internal
+        standard(s) belonging to the same lipid class and ion mode.
+whenToUse: Use in untargeted or targeted lipidomics when
+        `rowData(x)$lipidClass` is annotated and class-specific
+        internal standards (e.g. PC, PE, TG, SM) are spiked.
+howItWorks: Groups analytes and internal standards by `(ionMode,
+        lipidClass)`, divides each class by its geometric-mean class
+        standard profile rescaled to `fitOn` median, and warns if any
+        class lacks a matching standard (Koelmel et al. 2019).
+evidenceNote: Standard lipidomics normalization matching
+        matrix/ionization suppression by headgroup class (Koelmel et
+        al. 2019).
+
+key: normalization:quantile
+oneSentence: Forces every sample within an ion mode to share one
+        empirical intensity distribution, the mean of the sorted
+        reference samples (Bolstad et al. 2003).
+whenToUse: Use cautiously when global intensity distributions match
+        across samples. Avoid when global metabolic shifts or high
+        censoring exist.
+howItWorks: Per ion mode, takes the mean of the sorted `fitOn` samples
+        as the target distribution and gives every sample the target
+        value at the same relative rank. Ties get average ranks, and
+        missing values keep their position via quantile interpolation
+        rather than mean-filling. With all samples as the reference the
+        result equals `limma::normalizeQuantiles()`. Runs the
+        symmetry-factor check. On a log layer the same steps run on the
+        log values, which is not the same as normalizing before the log.
+evidenceNote: Maps each sample's ranks onto the mean sorted reference
+        distribution and yields no per-sample factor for internal
+        standards; Zhao et al. (2020) showed that whole-data quantile
+        normalization is sensitive to the proportion of class-correlated
+        variables in proteomics data, and Low et al. (2024) documented
+        bias under unbalanced biological changes in metabolomics.
+references: 10.1038/s41598-020-72664-6,
+        10.1021/acsmeasuresciau.4c00047
+pipeline: Run before `imputeMissing()` and `scaleFeatures()`. It runs on
+        linear or log layers, but the two routes give different results:
+        on a log layer the target is the mean of sorted log values, and
+        a mean of logs is not the log of a mean. Choose one route and
+        report it.
+
+key: normalization:classQuantile
+oneSentence: Applies quantile normalization separately within each
+        biological group (or smooth quantile normalization via
+        `qsmooth`), stamped as label-aware.
+whenToUse: Use only in exploratory label-aware workflows where distinct
+        biological groups have different global distributions. Never
+        rank alongside label-free methods.
+howItWorks: Within each level of `group`, takes the mean of the group's
+        sorted reference (`fitOn`) samples as the target and maps every
+        sample of the group onto it by rank (Zhao et al. 2020). Samples
+        without a label form one more group, and a group without a
+        reference sample is left unchanged and named in a warning. With
+        `useQsmooth = TRUE` it calls `qsmooth::qsmooth()` instead (Hicks
+        et al. 2018), which cannot be fitted on a subset of samples.
+        Stamps `usesLabels = TRUE`. On a log layer the result differs
+        from the linear route.
+evidenceNote: Preserves global group shifts better than pooled quantile
+        normalization, at the cost of using group labels (`usesLabels =
+        TRUE`).
+optionalPackage: none for the default; `qsmooth` (`Suggests`) when
+        `useQsmooth = TRUE`
+optionalBackend: optional package `qsmooth` is missing when
+        `useQsmooth = TRUE`; install with
+        `BiocManager::install("qsmooth")` or keep the default
+        `useQsmooth = FALSE`.
+references: 10.1093/biostatistics/kxx028
+pipeline: Run before `imputeMissing()` and `scaleFeatures()`. It runs on
+        linear or log layers, but the two routes give different results:
+        on a log layer the target is the mean of sorted log values, and
+        a mean of logs is not the log of a mean. Choose one route and
+        report it.
+
+key: normalization:ccmn
+oneSentence: Projects biological group effects out of internal
+        standards before extracting and removing unwanted
+        standard-derived PCA factors (Redestig et al. 2009).
+whenToUse: Use in label-aware targeted/semi-targeted studies with
+        multiple internal standards when standards suffer
+        cross-contribution from abundant analytes.
+howItWorks: Orthogonalizes centered log2 internal standards against
+        the study group design matrix, extracts `nComp` principal
+        components of design-free standard variation, and regresses them
+        out of analytes, stamping `usesLabels = TRUE`. Everything is
+        learned on the labeled reference samples and applied to all
+        samples; a feature with too few observed values is left
+        unchanged and named in a warning.
+evidenceNote: Uses group labels (`usesLabels = TRUE`); in
+        Wanichthanarak et al. (2024), CCMN improved resemblance to
+        absolute concentrations in the milk dataset (paired with
+        square-root transformation) and slightly improved the lupus
+        nephritis cohort.
+references: 10.1093/gigascience/giae005
+
+key: normalization:eigenMS
+oneSentence: Removes residual SVD bias trends after fitting biological
+        group effects on complete log data (`ProteoMM`).
+whenToUse: Label-aware option on complete log layers when QCs and
+        internal standards are unavailable (`ProteoMM` installed). Do
+        not compare it head to head with label-free normalizers.
+howItWorks: Fits group linear effects with `ProteoMM::eig_norm1` and
+        subtracts permutation-significant residual singular vectors with
+        `ProteoMM::eig_norm2`, stamping `usesLabels = TRUE`
+        (Karpievitch et al. 2009, 2014). Only samples with a group label
+        are corrected: pooled QCs, blanks and other unlabeled samples
+        are copied unchanged and named in a warning. The number of bias
+        trends is chosen by permutation, so set `seed` for a
+        reproducible result. It cannot be fitted on a subset of samples.
+evidenceNote: Wraps `ProteoMM::eig_norm1()` and `eig_norm2()` and stamps
+        `usesLabels = TRUE`; evaluated on LC-MS serum metabolomics in
+        Karpievitch et al. (2014) and on label-free proteomics in
+        Välikangas et al. (2018).
+references: 10.1093/bioinformatics/btp426, 10.1093/bib/bbw095
+missingValues: requires a complete matrix (`allowsNA = FALSE`); filter to
+        complete features (`filterFeatures()`) before `transformValues()`,
+        or run `imputeMissing()` on the log layer first (which emits
+        `mastro_warning_order` because imputation precedes normalization).
+pipeline: Run after `transformValues()` on a complete `"log"` layer
+        (either complete features or an imputed log layer, which emits
+        `mastro_warning_order`), and before `scaleFeatures()`.
+
+key: transformation:none
+oneSentence: Leaves intensities on their current scale while recording
+        an explicit transformation step.
+whenToUse: Use when data are already variance-stabilized or when
+        evaluating untransformed pipelines (e.g. Di Guida et al. 2016
+        univariate workflow).
+howItWorks: Returns `X` unchanged without altering layer scale.
+evidenceNote: No-transformation baseline included in transformation
+        benchmarks (Di Guida et al. 2016; Wanichthanarak et al. 2024).
+references: 10.1093/gigascience/giae005
+pipeline: Accepts any layer scale and leaves values and scale unchanged
+        while recording `transformed` in `layers(x)` (before imputation
+        and `scaleFeatures()`).
+
+key: transformation:log
+oneSentence: Applies a base-2 (default) or base-10 logarithm with zero offset
+        on strictly positive fitting values, or a data-driven per-ion-mode
+        offset when non-positive values occur, synchronizing internal standards.
+whenToUse: Primary general-purpose transformation converting
+        multiplicative MS errors and fold changes into additive log
+        differences for linear models (`limma`), PCA, and batch models.
+howItWorks: Uses `offset = 0` when every finite value in `fitOn` is strictly
+        positive; otherwise sets `offset = 0.5 * quantile(X_pos, 0.01)` over
+        `fitOn` per ion mode (unless user-supplied), computes
+        `log(X + offset, base = base)`, records `offset` (an offset learned
+        from the data is stated in a warning, a nonzero offset passed as
+        `offset` in the step message, and both in `methodsText()`), and applies
+        the identical offset to same-mode internal standards.
+evidenceNote: Ranked among the most consistent transformations across
+        multi-cohort LC-MS benchmarks in Li et al. (2016); using zero
+        offset on positive values preserves exact fold changes while a
+        data-driven fallback avoids arbitrary `log2(x + 1)` shifts when
+        non-positive values are present.
+
+key: transformation:glog
+oneSentence: Applies the variance-stabilizing generalized logarithm
+        `log2(x + sqrt(x^2 + lambda))` (covering `arsinh`), fitting
+        `lambda` per ion mode on the pooled QCs when there are at least
+        3, otherwise on the study samples.
+whenToUse: Use after sample normalization when low-intensity features
+        have inflated log variance or zeros, especially before PCA and
+        PLS-DA (Parsons et al. 2007; Di Guida et al. 2016).
+howItWorks: Optimizes `lambda` per ion mode to minimize cross-intensity
+        SD heterogeneity, on the `pooledQC` samples when at least 3 are
+        present and otherwise on the study samples. The squared
+        5th-percentile noise floor is used only when fewer than 3
+        fitting samples or fewer than 10 usable features remain. Then
+        applies `log2((x - y0) + sqrt((x - y0)^2 + lambda))` (where `y0` is an
+        optional shift parameter, `0` by default) to analytes and same-mode
+        internal standards.
+evidenceNote: In Parsons et al. (2007), glog gave the highest PCA
+        classification accuracy in two of three NMR datasets; Di Guida
+        et al. (2016) recommended PQN + RF imputation + glog + no
+        scaling for PCA on UHPLC-MS data; evaluated alongside `log` in
+        Wanichthanarak et al. (2024).
+references: 10.1007/s11306-016-1030-9, 10.1093/gigascience/giae005
+
+key: transformation:vsn
+oneSentence: Jointly calibrates sample affine offsets and applies an
+        `arsinh` variance-stabilizing transformation per ion mode via
+        Bioconductor `vsn`.
+whenToUse: Use on raw linear intensities (`>= 42` features per ion
+        mode, `vsn` installed) as a combined normalization +
+        transformation step. Do not combine after separate sample
+        normalization without cause.
+howItWorks: Fits `vsn::vsn2()` on `fitOn` per ion mode, recording the
+        layer as both normalized and transformed. Samples outside
+        `fitOn` are calibrated toward that fit via `vsn::vsn2()`'s
+        `reference` argument, and the stored calibration is applied to
+        same-mode internal standards with `vsn::predict()` (Huber et
+        al. 2002).
+evidenceNote: Among the top performers in Li et al. (2016)
+        metabolomics and Välikangas et al. (2018) label-free proteomics
+        benchmarks.
+references: 10.1038/srep38881, 10.1093/bib/bbw095
+pipeline: Run once on an untransformed `"linear"` layer (after any drift
+        correction, in place of separate `normalizeSamples()`) and
+        before log-scale imputation (other than `"halfMin"`, which is
+        refused on VSN values) and `scaleFeatures()`. Records both
+        `normalized` and `transformed` in `layers(x)`; combining with a
+        separate sample normalization emits `mastro_warning_order`, and
+        transforming twice is refused (`mastro_error_order`).
+
+key: transformation:sqrt
+oneSentence: Applies a mild square-root transformation (`sqrt(x)`) to
+        non-negative linear intensities.
+whenToUse: Use when log transformation over-amplifies near-zero noise
+        and mild variance compression is preferred.
+howItWorks: Verifies all observed values are `>= 0` and computes
+        `sqrt(X)`, setting output scale to `"power"`.
+evidenceNote: In Wanichthanarak et al. (2024), CCMN followed by
+        square-root transformation gave the closest resemblance to
+        absolute concentrations in the milk study dataset, whereas in
+        the lupus nephritis cohort only CCMN improved data quality.
+pipeline: Run once on an untransformed `"linear"` layer after drift/batch
+        adjustment, sample normalization, and any needed linear-scale
+        imputation or feature filtering, and before `scaleFeatures()`.
+        Sets output scale to `"power"`, where non-`"none"` imputation
+        methods and a second transformation (other than `"rankINT"`) are
+        refused (`mastro_error_order`).
+
+key: transformation:cubeRoot
+oneSentence: Applies a signed cube-root transformation (`sign(x) *
+        |x|^(1/3)`) to linear intensities.
+whenToUse: Use as a mild variance-compressing transformation offered by
+        MetaboAnalyst that smoothly handles zero and negative values.
+howItWorks: Computes `sign(X) * abs(X)^(1/3)` element-wise, setting
+        output scale to `"power"`.
+evidenceNote: Standard mild root transform in MetaboAnalyst and
+        chemometrics workflows (evaluated alongside `log` and `sqrt` in
+        Wanichthanarak et al. 2024).
+pipeline: Run once on an untransformed `"linear"` layer after drift/batch
+        adjustment, sample normalization, and any needed linear-scale
+        imputation or feature filtering, and before `scaleFeatures()`.
+        Sets output scale to `"power"`, where non-`"none"` imputation
+        methods and a second transformation (other than `"rankINT"`) are
+        refused (`mastro_error_order`).
+
+key: transformation:rankINT
+oneSentence: Maps each feature's ranks onto exact standard Gaussian
+        quantiles (`Phi^-1((r - 3/8) / (n + 1/4))`) for outlier-proof
+        cohort association testing.
+whenToUse: Use before univariate linear regression or GWAS/MWAS
+        association tests in cohorts where heavy residual skew causes
+        false positives (Beuchel et al. 2019; Lee et al. 2025). Do not
+        use before fold-change reporting or unscaled PCA.
+howItWorks: Ranks each feature's observed values among the `fitOn`
+        samples (the study samples by default; average ranks for ties)
+        and maps them through Blom's normal-score transformation
+        (`offset = 0.375`). Other samples (pooled QCs, blanks) are
+        placed in the study samples' distribution: a value equal to a
+        study value gets its score, a value between two neighbors the
+        rank halfway between them. A feature with fewer than 2 observed
+        values in the `fitOn` samples cannot be ranked: its observed
+        values are set to 0 (the median score) and it is named in a
+        warning (`mastro_warning_requirement`). Sets layer scale to
+        `"normalScore"`.
+evidenceNote: Recommended for cohort association and regression studies
+        where heavy residual skew inflates false positives (Beuchel et
+        al. 2019; Lee et al. 2025).
+references: 10.1016/j.molmet.2019.08.010
+pipeline: Run after drift/batch adjustment, sample normalization, and any
+        needed missing-value imputation (before univariate regression or
+        association testing). Accepts any input scale (`scale = "any"`),
+        including an already transformed layer, and sets output scale to
+        `"normalScore"`.
+
+key: transformation:clr
+oneSentence: Replaces zeros multiplicatively and transforms each sample
+        to log2 ratios relative to its per-mode geometric mean.
+whenToUse: Use only for compositional data workflows. Avoid
+        in standard biomarker discovery when unbalanced changes shift
+        the geometric mean.
+howItWorks: Replaces non-positive entries (`0.65 * LOD` or
+        `zCompositions::cmultRepl`), computes `log2(X)`, and subtracts
+        each sample's mean log2 intensity (recording the layer as both
+        normalized and transformed), applying the same per-sample shift
+        to internal standards. With missing values, each sample's
+        geometric mean is taken over its observed features only, which
+        is biased when samples miss different features: a warning says
+        so.
+evidenceNote: Compositional log-ratio transform relative to each
+        sample's geometric mean (discussed in Greenacre et al. 2021);
+        unbalanced feature changes shift the geometric mean and can
+        affect differential tests.
+optionalPackage: none for the default (`zeroMethod = "multiplicative"`);
+        `zCompositions` (`Suggests`) when `zeroMethod = "cmultRepl"`
+optionalBackend: optional package `zCompositions` is missing when
+        `zeroMethod = "cmultRepl"`; install with
+        `BiocManager::install("zCompositions")` or use the default
+        `zeroMethod = "multiplicative"`.
+missingValues: accepted, but each sample is then centered on its observed
+        features only, which is biased when samples miss different
+        features (`mastro_warning_assumption`). Impute or filter first.
+pipeline: Run once on an untransformed `"linear"` layer (preferably
+        after drift correction and feature filtering or linear-scale
+        imputation, in place of separate `normalizeSamples()`) and
+        before `scaleFeatures()`. Records both `normalized` and
+        `transformed` in `layers(x)`; combining with a separate sample
+        normalization emits `mastro_warning_order`, `"halfMin"`
+        imputation is refused on CLR values
+        (`mastro_error_requirement`), and transforming twice is refused
+        (`mastro_error_order`).
+
+key: transformation:alr
+oneSentence: Transforms positive linear intensities into log2 ratios
+        against an invariant internal standard or reference feature
+        (additive log-ratio).
+whenToUse: Use when a single internal standard or reference peak
+        provides an exact compositional denominator across samples.
+howItWorks: Replaces zeros if present, takes `log2`, and subtracts the
+        `log2` profile of `referenceIS` (default first same-mode
+        internal standard) or `referenceFeature`, recording the layer as
+        both normalized and transformed.
+evidenceNote: Exact log-scale equivalent of single-reference ratio
+        normalization (Greenacre et al. 2021).
+optionalPackage: none for the default (`zeroMethod = "multiplicative"`);
+        `zCompositions` (`Suggests`) when `zeroMethod = "cmultRepl"`
+optionalBackend: optional package `zCompositions` is missing when
+        `zeroMethod = "cmultRepl"`; install with
+        `BiocManager::install("zCompositions")` or use the default
+        `zeroMethod = "multiplicative"`.
+pipeline: Run once on an untransformed `"linear"` layer (after any drift
+        correction and optional feature filtering or linear-scale
+        imputation, serving as single-reference normalization and
+        log-ratio transformation) and before `scaleFeatures()`. Records
+        both `normalized` and `transformed` in `layers(x)`; running
+        `normalizeSamples()` afterward emits `mastro_warning_order`,
+        `"halfMin"` imputation is refused on ALR values
+        (`mastro_error_requirement`), and transforming twice is refused
+        (`mastro_error_order`).
+
+key: transformation:boxCox
+oneSentence: Estimates one maximum-likelihood Box-Cox power `lambda_i
+        in [-2, 2]` per feature on positive linear study samples to
+        maximize Gaussianity.
+whenToUse: Optional univariate transformation of positive linear data,
+        as an alternative to `log` when one common transformation leaves
+        strong per-feature skew. It replaces the log: applying it after
+        a log transformation is refused (`mastro_error_order`). Marked
+        incompatible under `goal = "foldChange"` because differences are
+        no longer log fold changes (`assessTransformation()` shows
+        numbers only).
+howItWorks: Maximizes the Gaussian profile log-likelihood over `lambda
+        in [-2, 2]` on `fitOn` (`study` samples) per feature. Applies
+        `(x^lambda - 1) / lambda` (`log(x)` near 0) to all samples and
+        stores `powers` in `learned`. A feature with fewer than 3
+        usable fitting values, or constant values, gets `lambda = 0` (a
+        natural log) and is named in a warning.
+evidenceNote: Parametric power transformation family (Box & Cox 1964).
+        Features without a fitted power fall back to `lambda = 0` and
+        are named in a warning, because they are then on another scale
+        than the rest.
+pipeline: Run once on an untransformed `"linear"` layer after drift/batch
+        adjustment, sample normalization, and any needed linear-scale
+        imputation or feature filtering, and before `scaleFeatures()`.
+        Sets output scale to `"power"`, where non-`"none"` imputation
+        methods and a second transformation (other than `"rankINT"`) are
+        refused (`mastro_error_order`).
+
+key: transformation:yeoJohnson
+oneSentence: Estimates one maximum-likelihood Yeo-Johnson power
+        `lambda_i in [-2, 2]` per feature on linear data (allowing
+        zeros and negatives).
+whenToUse: Optional univariate normality transform when zeros or
+        baseline-subtracted negative values prevent `boxCox`. Marked
+        incompatible under `goal = "foldChange"` because differences are
+        no longer log fold changes (`assessTransformation()` shows
+        numbers only).
+howItWorks: Maximizes Yeo & Johnson (2000)'s profile log-likelihood on
+        `fitOn` (`study` samples) per feature and transforms all samples
+        consistently, storing `powers` in `learned`. A feature with
+        fewer than 3 usable fitting values, or constant values, gets
+        `lambda = 1` (its values are left unchanged) and is named in a
+        warning.
+evidenceNote: Extends Box-Cox to zero and negative linear values (Yeo &
+        Johnson 2000); useful when zero/negative linear entries require
+        per-feature Gaussianization.
+pipeline: Run once on an untransformed `"linear"` layer after drift/batch
+        adjustment, sample normalization, and any needed linear-scale
+        imputation or feature filtering, and before `scaleFeatures()`.
+        Sets output scale to `"power"`, where non-`"none"` imputation
+        methods and a second transformation (other than `"rankINT"`) are
+        refused (`mastro_error_order`).
+
+key: transformation:atnv
+oneSentence: Replaces negative and zero NMR values with small positive
+        linear intensities via `mrbin::atnv()` (`platform = "NMR"`)
+        while leaving all positive values unchanged (Klein 2021).
+whenToUse: Use as a pre-transformation on NMR spectral bins or
+        integrals containing baseline-subtraction negatives before
+        applying `transformValues(method = "log")`. Requires optional
+        CRAN package `mrbin`. Alternatives that accept negative values
+        include `"glog"` and `"cubeRoot"`.
+howItWorks: Calls `mrbin::atnv()` per feature (samples in rows,
+        features in columns), mapping non-positive entries affinely
+        into `[0.01 * u, u]`, preserving ranks and leaving positive
+        values untouched. Here `u` is bounded by the lowest positive
+        value in that feature and the sample noise level (`noiseLevels`,
+        or the 1st percentile of positive values when omitted). Missing
+        values (`NA`) are preserved, and `fitOn` samples never depend on
+        samples outside `fitOn`.
+evidenceNote: Wraps `mrbin::atnv()` (`platform = "NMR"`) to
+        stabilize noise variance below zero on linear intensities while
+        leaving positive values unchanged.
+pipeline: Run on an NMR `"linear"` layer (keeping output scale `"linear"`
+        and recording `"atnv"` rather than `"transformed"` in
+        `layers(x)`) before `transformValues(method = "log")`, or before
+        linear-scale downstream steps. Because `atnv` does not mark the
+        layer as `"transformed"`, a subsequent log transformation is
+        permitted.
+
+key: scaling:none
+oneSentence: Leaves feature centers and variances unchanged while
+        recording an explicit scaling decision.
+whenToUse: Use as the explicit no-scaling baseline in `assessScaling()`
+        and `assessPipelines()`, or before unsupervised multivariate
+        exploration (PCA, UMAP, t-SNE) when variance-stabilized
+        `glog`/`log` features should retain their native fold-change
+        spread. For univariate testing (`testContrast()`,
+        `testANOVA()`), omit `scaleFeatures()` rather than passing
+        `method = "none"`: `scaleFeatures()` marks the output layer as
+        `"scaled"`, which univariate tests refuse when passed via `from`
+        (and step past when `from = NULL`).
+howItWorks: Returns `X` unchanged and logs `method = "none"` under step
+        `"scaling"`.
+evidenceNote: Di Guida et al. (2016) recommended `PQN + RF + glog` with
+        no scaling for PCA.
+
+key: scaling:center
+oneSentence: Subtracts each feature's study-sample mean (`exponent = 0`
+        of the Pareto family) without altering feature variances.
+whenToUse: Use before PCA when features are already on a common log2
+        fold-change scale and high-variance metabolites should retain
+        higher influence.
+howItWorks: Computes `mu_i = mean(X[i, fitOn])` on `study` samples
+        (`fitOn`) and returns `X_ij - mu_i`.
+evidenceNote: Standard chemometric centering (van den Berg et al. 2006).
+
+key: scaling:pareto
+oneSentence: Centers each feature and divides by the square root of its
+        standard deviation (`SD^0.5`, or custom `exponent in [0, 1]`)
+        learned on `fitOn`.
+whenToUse: Use before unsupervised PCA, UMAP, or t-SNE when balancing
+        large-amplitude and low-amplitude metabolites without amplifying
+        baseline noise as strongly as autoscaling. For PLS-DA and
+        OPLS-DA, pass `scaling = "pareto"` to `fitPLSDA()` / `fitOPLSDA()`
+        so scaling is learned inside each training fold; a pre-scaled
+        layer is refused there.
+howItWorks: Computes `mu_i` and `sd_i` across `fitOn` (`study` samples
+        by default). Returns `(X_ij - mu_i) / sd_i^exponent`
+        (`exponent = 0.5` default; Varmuza & Filzmoser 2024).
+evidenceNote: Compromise between centering and autoscaling (van den Berg
+        et al. 2006; evaluated in Wanichthanarak et al. 2024).
+references: 10.1002/cem.3588, 10.1093/gigascience/giae005
+
+key: scaling:auto
+oneSentence: Centers each feature and divides by its standard deviation
+        (`z`-score / unit-variance scaling) learned on `fitOn`.
+whenToUse: Use before clustering, correlation PCA, UMAP, or t-SNE when
+        every metabolite should contribute equal unit variance regardless
+        of signal magnitude. For PLS-DA and OPLS-DA, pass `scaling =
+        "auto"` to `fitPLSDA()` / `fitOPLSDA()` so scaling is fitted
+        inside each training fold; a pre-scaled layer is refused there.
+howItWorks: Autoscaling (van den Berg et al. 2006): computes `mu_i` and
+        `sd_i` on `fitOn` (`study` samples) and returns `(X_ij - mu_i) /
+        sd_i`.
+evidenceNote: Evaluated alongside Pareto and mean-centering for NMR
+        clustering under technical errors in Liu et al. (2023); dividing
+        by SD gives noisy features equal weight.
+references: 10.1515/biol-2022-0556
+
+key: scaling:range
+oneSentence: Centers each feature and divides by its biological range
+        (`max - min`) across `fitOn`.
+whenToUse: Use when scaling relative to full biological span is desired
+        and extreme sample outliers have already been filtered.
+howItWorks: Computes `mu_i` and `range_i = max(X[i, fitOn]) - min(X[i,
+        fitOn])` and returns `(X_ij - mu_i) / range_i` (van den Berg et
+        al. 2006).
+evidenceNote: Range-based chemometric scaling (van den Berg et al.
+        2006), sensitive to single extreme values.
+
+key: scaling:vast
+oneSentence: Weights mean-centered linear features inversely by their
+        coefficient of variation (`((x - mean) / SD) * (mean / SD)`).
+whenToUse: Rarely recommended; linear-scale only for emphasizing
+        tightly regulated features. Never apply to log-transformed
+        layers.
+howItWorks: On positive linear data, computes `mu_i` and `sd_i` on
+        `fitOn` and returns `(X_ij - mu_i) * mu_i / sd_i^2`, warning
+        that variable features are downweighted.
+evidenceNote: Downweights variable features by their coefficient of
+        variation (van den Berg et al. 2006; evaluated in
+        Wanichthanarak et al. 2024); restricted to linear layers
+        because the coefficient of variation requires positive linear
+        intensities.
+references: 10.1093/gigascience/giae005
+
+key: scaling:level
+oneSentence: Expresses linear feature deviations relative to the
+        feature mean (`(x - mean) / mean`).
+whenToUse: Use only on positive linear data when relative percentage
+        deviations around the mean are desired. Never apply to log
+        layers.
+howItWorks: Computes `mu_i = mean(X[i, fitOn])` on positive linear data
+        and returns `(X_ij - mu_i) / mu_i` (van den Berg et al. 2006).
+evidenceNote: Chemometric relative-deviation scaling (van den Berg et
+        al. 2006); guarded against zero/negative means.
+
+key: scaling:robust
+oneSentence: Centers each feature by its median and divides by its
+        median absolute deviation (`MAD`, with IQR fallback if `MAD ==
+        0`).
+whenToUse: Use instead of `auto` when biological heavy tails or
+        occasional extreme values remain in study samples.
+howItWorks: Robust z-score scaling (see van den Berg et al. 2006 for
+        chemometric centering and scaling): computes `med_i` and `mad_i`
+        on `fitOn` (`study` samples). When `mad_i == 0` but `IQR > 0`,
+        it substitutes `IQR / 1.349`. Returns `(X_ij - med_i) / mad_i`.
+evidenceNote: Outlier-resistant z-score scaling using median and MAD with a
+        guard for zero MAD.
+
+key: imputation:none
+oneSentence: Leaves `NA` entries unimputed while recording an explicit
+        missing-value handling decision.
+whenToUse: Recommended before univariate `limma` and linear models,
+        which handle `NA`s per feature. Do not use immediately before
+        complete-matrix methods (ComBat, PCA, PLS-DA).
+howItWorks: Returns `X` unchanged with `NA`s intact.
+evidenceNote: Avoids imputation-induced false positives in
+        univariate tests (Di Guida et al. 2016); in a 588-scenario
+        metaproteomics benchmark, Mou et al. (2025) found that KNN, bPCA
+        and RF imputation increased false positives under high
+        missingness and large sample sizes.
+references: 10.1093/bib/bbaf141
+
+key: imputation:halfMin
+oneSentence: Replaces missing entries in each feature with half the
+        minimum observed study-sample physical intensity, mapped back
+        onto the layer's scale.
+whenToUse: Fast deterministic baseline when `diagnoseMissingness()`
+        indicates pure limit-of-detection (MNAR) left-censoring at low
+        missingness rates.
+howItWorks: Learns `m_i = min(X[i, fitOn])` from active `study` samples
+        only (excluding blanks). On `"linear"` layers, fills `NA`s with
+        `0.5 * m_i`. On zero-offset `"log"` layers of recorded base `b`,
+        fills with `m_i - log_b(2)` (a log layer without a recorded
+        `logBase` is refused). On `"log"` layers with a nonzero per-mode
+        `offset` or on `"glog"` layers (recorded `lambda` and `y0`),
+        inverts `m_i` to the physical linear minimum `xMin`, requires
+        `xMin > 0` (`mastro_error_assumption` otherwise), halves it
+        (`0.5 * xMin`), and re-applies the layer's exact `log(0.5 * xMin
+        + offset, base = b)` or `glog` transform. Layers from `"vsn"`,
+        `"clr"`, or `"alr"` have no feature-wise physical half-minimum
+        inverse and are refused (`mastro_error_requirement`).
+evidenceNote: Deterministic MNAR baseline; in metabolomics benchmarks
+        Wei et al. (2018) favored QRILC and Kokla et al. (2019) favored
+        minimum imputation for left-censored gaps. On zero-offset log
+        layers, subtracting `log_b(2)` preserves the half-minimum shift
+        even when log intensities are negative.
+references: 10.1186/s12859-019-3110-0
+
+key: imputation:min
+oneSentence: Replaces missing entries in each feature with the minimum
+        observed study-sample value.
+whenToUse: Use when missingness is strictly left-censored MNAR near the
+        detection threshold.
+howItWorks: Learns `m_i = min(X[i, fitOn])` on `study` samples. Fills
+        `NA` entries in row `i` with `m_i`.
+evidenceNote: Achieved the lowest MNAR NRMSE in Kokla et al. (2019);
+        included among 41 imputation algorithms in the `imputomics`
+        framework (Chilimoniuk et al. 2024).
+references: 10.1093/bioinformatics/btae098
+
+key: imputation:zero
+oneSentence: Replaces missing entries on linear data with 0
+        (`MsCoreUtils::impute_zero`), emitting a variance-distortion
+        warning.
+whenToUse: Use only on linear layers when missingness represents
+        genuine chemical absence (e.g. unexposed xenobiotics). Never
+        use on log data or routine LOD non-detects.
+howItWorks: Replaces `NA` with 0 on linear layers and warns about
+        artificial variance inflation and correlation distortion.
+evidenceNote: Ranked worst for technical non-detects in Wehrens et al.
+        (2016) and performed poorly on MNAR NRMSE-based sum of ranks in
+        Wei et al. (2018). In Gromski et al. (2014) zero replacement,
+        like kNN and median, performed relatively well after random
+        forest, and mean imputation was significantly worse.
+references: 10.1007/s11306-016-1015-8, 10.1038/s41598-017-19120-0
+
+key: imputation:median
+oneSentence: Replaces missing entries in each feature with the global
+        study-sample median (never per biological group).
+whenToUse: Simple baseline only when missingness is very sparse (`<
+        5%`) and random (MCAR). Avoid under LOD left-censoring.
+howItWorks: Computes `med_i = median(X[i, fitOn])` across `study`
+        samples. Substitutes `med_i` for `NA`s in feature `i`.
+evidenceNote: Deterministic baseline included in Gromski et al. (2014)
+        and evaluated in the MCAR/MAR arm of Wei et al. (2018); replaces
+        missing entries with each feature's median over `fitOn` study
+        samples without using group labels.
+references: 10.1038/s41598-017-19120-0
+
+key: imputation:mean
+oneSentence: Replaces missing entries in each feature with the global
+        study-sample mean (never per biological group).
+whenToUse: Simple baseline for sparse symmetric MCAR data; prefer `rf`,
+        `knnSample` or `bpca` for MAR/MCAR.
+howItWorks: Computes `mu_i = mean(X[i, fitOn])` across `study` samples.
+        Substitutes `mu_i` for `NA`s in feature `i`.
+evidenceNote: Included as a transparent baseline (Gromski et al. 2014);
+        means are computed across all `fitOn` study samples rather than
+        per group to avoid label leakage.
+
+key: imputation:qrilc
+oneSentence: Draws left-censored missing values on log-transformed data
+        from a truncated normal distribution fitted by quantile
+        regression (`imputeLCMD`).
+whenToUse: Primary probabilistic imputer when `diagnoseMissingness()`
+        shows strong intensity-dependent MNAR censoring on
+        log-transformed data (`imputeLCMD` installed).
+howItWorks: Works sample by sample: for each sample, estimates the mean
+        and SD of a normal distribution of its log intensities from the
+        sample's observed quantiles (quantile regression) and draws its
+        missing entries from the left tail
+        (`MsCoreUtils::impute_matrix(method = "QRILC")`). The `fitOn`
+        samples are imputed together;
+        every other sample with missing values is imputed from the
+        `fitOn` samples plus itself.
+evidenceNote: Achieved the highest accuracy for left-censored MNAR
+        missingness across the three MS metabolomics datasets in the
+        imputation comparison of Wei et al. (2018); provided by the
+        `imputeLCMD` package (Lazar & Burger 2022).
+references: 10.1038/s41598-017-19120-0
+
+key: imputation:minDet
+oneSentence: Replaces missing entries on log data deterministically
+        with a low sample quantile (`q = 0.01`, `imputeLCMD`).
+whenToUse: Use on log-transformed MNAR data when a reproducible
+        non-stochastic low-quantile replacement is preferred
+        (`imputeLCMD` installed).
+howItWorks: Delegates to `MsCoreUtils::impute_matrix(method = "MinDet",
+        q = q)` on log intensities: each sample's missing entries get
+        the `q`-th quantile of that sample's observed values (Lazar et
+        al. 2016).
+evidenceNote: Delegates to `MsCoreUtils::impute_matrix(method = "MinDet",
+        q = q)` on log intensities, replacing each sample's missing
+        entries with its `q`-th observed quantile.
+
+key: imputation:minProb
+oneSentence: Draws missing values on log data from a Gaussian
+        distribution centered at a low sample quantile (`q = 0.01`,
+        `imputeLCMD`).
+whenToUse: Use on log-transformed MNAR data to avoid identical tied
+        minimum values (`imputeLCMD` installed).
+howItWorks: Delegates to `MsCoreUtils::impute_matrix(method =
+        "MinProb", q = q, sigma = tuneSigma)` (Lazar et al. 2016): each
+        sample's missing entries are drawn around the `q`-th quantile of
+        that sample's observed values. The SD (`tuneSigma` times the
+        median feature SD over features observed in more than half of
+        the samples) is learned from the `fitOn` samples only, so blanks
+        and QCs do not inflate it.
+evidenceNote: Delegates to `MsCoreUtils::impute_matrix(method =
+        "MinProb")` with SD learned on `fitOn` samples; in a proteomics
+        benchmark of batch-associated missingness, Hui et al. (2025)
+        found `MinProb` less detrimental than KNN, RF, and SVD, though
+        artifacts still occurred.
+references: 10.1093/bib/bbaf168
+
+key: imputation:knnFeature
+oneSentence: Imputes missing entries as the unweighted mean of the `k`
+        nearest features (`MARGIN = 1L`, `impute`).
+whenToUse: Use for MAR/MCAR missingness when metabolic pathways create
+        tight feature-feature correlations (`impute` installed).
+howItWorks: Calls `MsCoreUtils::impute_knn(values, MARGIN = 1L, k = k)`,
+        which runs `impute::impute.knn()` with features in rows and
+        samples in columns (Troyanskaya et al. 2001). For each
+        incomplete feature, it finds the `k` nearest neighbor features
+        by Euclidean distance averaged over non-missing coordinates and
+        imputes each missing entry as the unweighted arithmetic mean of
+        those neighbors' non-missing values. When all `k` neighbors
+        are missing at an entry, `impute.knn()` falls back to the
+        overall column (sample) mean of the block. When one or more
+        features exceed 50% missingness in a call (including when only a
+        single feature does), MastroLab excludes them from the
+        `impute.knn()` call, fills their missing entries directly with
+        each sample's mean over the remaining non-sparse features, and
+        emits one classed warning naming the affected features; if every
+        feature in a call exceeds 50% missingness, the step stops with
+        `mastro_error_requirement`. Neighbors are found among the
+        `fitOn` samples; every other sample with missing values is
+        imputed from `fitOn` plus itself, and keeps its missing values
+        (named in a warning) when `impute` cannot impute it. A `fitOn`
+        sample with more than 80% missing values is refused before
+        `impute` runs.
+evidenceNote: Feature-wise k-nearest-neighbor imputation via
+        `MsCoreUtils::impute_knn(MARGIN = 1L)`, distinguishing row-wise
+        neighbor search from sample-wise `knnSample`.
+
+key: imputation:knnSample
+oneSentence: Imputes missing entries as the unweighted mean of the `k`
+        nearest samples (`MARGIN = 2L`, `impute`).
+whenToUse: Use for MAR/mixed missingness in cohorts where biological
+        samples cluster or share phenotypes (`impute` installed; run
+        batch correction first).
+howItWorks: Calls `MsCoreUtils::impute_knn(values, MARGIN = 2L, k = k)`,
+        which transposes the matrix so samples are rows and features are
+        columns before running `impute::impute.knn()` (Do et al. 2018).
+        For each incomplete sample, it finds the `k` nearest neighbor
+        samples by Euclidean distance averaged over non-missing features
+        and imputes each missing entry as the unweighted arithmetic mean
+        of those neighbors' non-missing values. When all `k` neighbors
+        are missing at an entry, `impute.knn()` falls back to the
+        overall feature mean of the block. When one or more samples
+        exceed 50% missingness in a call (including when only a single
+        sample does), MastroLab excludes them from the `impute.knn()`
+        call, fills their missing entries directly with each feature's
+        mean over the remaining non-sparse samples, and emits one
+        classed warning naming the affected samples; if every sample in a
+        call
+        exceeds 50% missingness, the step stops with
+        `mastro_error_requirement`. Neighbors are found among
+        the `fitOn` samples; every other sample with missing values is
+        imputed from `fitOn` plus itself, and keeps its missing values
+        (named in a warning) when `impute` cannot impute it. A feature
+        with more than 80% missing values among the `fitOn` samples is
+        refused before `impute` runs.
+evidenceNote: Do et al. (2018) compared 31 imputation methods on
+        `n = 1,750` KORA F4 serum metabolomics profiles. In that
+        comparison, sample-wise kNN with variable pre-selection
+        (KNN-obs-sel) outperformed plain sample-wise kNN without
+        variable pre-selection (KNN-obs), which is what `knnSample`
+        runs and which consistently showed poor performance in that
+        benchmark.
+
+key: imputation:rf
+oneSentence: Iteratively predicts incomplete features from all other
+        features using non-parametric random forests (`missForest`).
+whenToUse: Primary MAR/MCAR and mixed-mechanism imputer before
+        multivariate modeling (PCA, PLS-DA, UMAP) when `missForest` is
+        installed and features were filtered first.
+howItWorks: Runs `missForest::missForest(t(values), maxiter = maxiter,
+        ntree = ntree)` across samples × features until out-of-bag
+        error converges (Stekhoven & Bühlmann 2012). The forests are
+        grown on the `fitOn` samples. Every other sample with missing
+        values is imputed in its own run on the `fitOn` samples plus
+        itself, using a seed derived from the step's seed and the
+        sample's name so its values do not depend on the other samples.
+        When that run fails, the sample keeps its missing values and is
+        named in a warning.
+evidenceNote: Evaluated on real GC-MS missing values in Gromski et al.
+        (2014), on UHPLC-MS data in Di Guida et al. (2016), for MCAR/MAR
+        missingness in Wei et al. (2018), for MCAR/MAR/MNAR and mixed
+        missingness in Kokla et al. (2019), and in the `imputomics`
+        benchmark (Chilimoniuk et al. 2024).
+references: 10.3390/metabo4020433, 10.1007/s11306-016-1030-9,
+        10.1038/s41598-017-19120-0, 10.1186/s12859-019-3110-0,
+        10.1093/bioinformatics/btae098
+
+key: imputation:bpca
+oneSentence: Reconstructs missing entries on log data via variational
+        Bayesian Principal Component Analysis (`pcaMethods`).
+whenToUse: Use for MAR/MCAR missingness on log-transformed metabolomics
+        matrices with global collinear structure (`pcaMethods`
+        installed).
+howItWorks: Fits `pcaMethods::pca(t(values), method = "bpca", nPcs =
+        nPcs)` with automatic rank capping and extracts `completeObs()`
+        (Oba et al. 2003; Stacklies et al. 2007). The model is fitted to
+        the `fitOn` samples; every other sample with missing values is
+        imputed from the `fitOn` samples plus itself.
+evidenceNote: Wraps `pcaMethods::pca(method = "bpca")` on log-scale
+        matrices fitted on `fitOn` samples; included among the 41
+        imputation algorithms in `imputomics` (Chilimoniuk et al. 2024).
+references: 10.1093/bioinformatics/btm069,
+        10.1093/bioinformatics/btae098
+
+key: imputation:ppca
+oneSentence: Imputes missing log intensities using
+        expectation-maximization Probabilistic PCA (`pcaMethods`).
+whenToUse: Fast latent-subspace alternative to `bpca` on
+        log-transformed MAR/MCAR data (`pcaMethods` installed).
+howItWorks: Fits `pcaMethods::pca(t(values), method = "ppca", nPcs =
+        nPcs)` and reconstructs missing observations from the Gaussian
+        latent subspace (Stacklies et al. 2007). The model is fitted to
+        the `fitOn` samples; every other sample with missing values is
+        imputed from the `fitOn` samples plus itself.
+evidenceNote: Offered in MetaboAnalyst and `pcaMethods` (Stacklies et
+        al. 2007).
+
+key: imputation:svd
+oneSentence: Reconstructs missing log intensities iteratively from the
+        leading `nPcs` singular vectors (`pcaMethods`).
+whenToUse: Baseline low-rank MAR/MCAR imputer on log data (`pcaMethods`
+        installed); prefer `bpca` or `rf` when missingness exceeds 10%.
+howItWorks: Delegates to `pcaMethods::pca(t(values), method =
+        "svdImpute", nPcs = nPcs)` (Troyanskaya et al. 2001; Stacklies
+        et al. 2007). The model is fitted to the `fitOn` samples; every
+        other sample with missing values is imputed from the `fitOn`
+        samples plus itself.
+evidenceNote: Benchmarked in Wei et al. (2018) and in a proteomics
+        benchmark by Hui et al. (2025); sensitive to MNAR and
+        batch-associated missingness.
+references: 10.1093/bioinformatics/btm069, 10.1038/s41598-017-19120-0,
+        10.1093/bib/bbaf168
+
+key: imputation:nipals
+oneSentence: Estimates missing log intensities from Nonlinear Iterative
+        Partial Least Squares principal components (`pcaMethods`).
+whenToUse: Chemometric PCA imputer for collinear log-transformed data
+        with moderate MAR/MCAR missingness (`pcaMethods` installed).
+howItWorks: Fits `pcaMethods::pca(t(values), method = "nipals", nPcs =
+        nPcs)` and completes missing entries from component scores and
+        loadings (Stacklies et al. 2007). The model is fitted to the
+        `fitOn` samples; every other sample with missing values is
+        imputed from the `fitOn` samples plus itself.
+evidenceNote: Standard chemometric missing-data PCA algorithm in
+        `pcaMethods` (Stacklies et al. 2007).
+
+key: imputation:hybrid
+oneSentence: Routes active features on log data into two subsets by a
+        mean-intensity quantile cutoff (or a user-supplied `randna`
+        mask) and applies separate imputers to each subset.
+whenToUse: Use on log-transformed untargeted MS data when you want
+        lower-abundance and higher-abundance features imputed by
+        different sub-methods (or when supplying your own `randna`
+        split).
+howItWorks: Unless `randna` is supplied, computes the mean log
+        intensity of every active feature across the `fitOn` samples
+        (`rowMeans(values[, fitOn], na.rm = TRUE)`), takes the
+        `mnarQuantile` (default `0.30`) quantile over all active
+        features, and routes features with a finite mean strictly above
+        the cutoff (`means > cutoff`) to `mar` and features at or below
+        the cutoff (including ties with the cutoff and non-finite means)
+        to `mnar`. When `randna` is supplied (a non-`NA` logical vector
+        with one entry per active feature), `TRUE` means "treated as
+        MAR" (routed to `mar`) and `FALSE` means routed to `mnar`. This
+        rule splits features by mean intensity or by the supplied
+        vector; it does not identify the true missingness mechanism.
+        Supported sub-methods include `mnar = "halfMin"` or `"qrilc"`
+        and `mar = "median"`, `"knnSample"`, or `"rf"`. With the default
+        pair (`mar = "median"`, `mnar = "halfMin"`) the result is
+        deterministic; when either branch uses `"qrilc"` or `"rf"`, the
+        result depends on `seed`. It hands the layer's log base to its
+        half-minimum step, so it needs a recorded base.
+evidenceNote: Two-step mechanism-aware imputation (introduced with a
+        random-forest classifier in Dekermanjian et al. 2022) classifies
+        each missing value as MAR or MNAR and imputes it accordingly;
+        MastroLab's simplified quantile split routes features by mean
+        intensity as an approximation.

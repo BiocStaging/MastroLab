@@ -1,0 +1,172 @@
+---
+title: "One figure at a journal's size"
+output: BiocStyle::html_document
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+    collapse = TRUE,
+    comment = "#>"
+)
+```
+
+## What you will have at the end
+
+One figure saved twice at the width of a journal column, as a PDF and as a
+TIFF, with its size read back from the file. And one line that sets that
+size for every figure of your R session.
+
+## 1. Make a figure
+
+Any MastroLab plot will do. This guide uses a volcano plot of the simulated
+example data: the values are log-transformed, then treated samples are compared
+with control samples (QC filtering and sample normalization are skipped here
+only to keep the figure-sizing script minimal). Log transformation is the
+default of this tutorial; see [Getting started](getting-started.html). To
+inspect transformation diagnostics alongside normalization and pipeline checks,
+see
+[Choosing processing methods with evidence](choosing-methods-with-evidence.html).
+
+```{r make-figure, fig.width = 150 / 25.4, fig.height = 108 / 25.4, out.width = "80%", fig.alt = "A volcano plot at the default width of 150 mm."}
+suppressPackageStartupMessages(library(MastroLab))
+
+ex <- transformValues(exampleData(), method = "log", verbose = FALSE)
+ex <- testContrast(
+    ex, group = "group", contrast = c("treated", "control"), verbose = FALSE
+)
+p <- plotVolcano(ex)
+p
+```
+
+On this page the plot is drawn at the package's default size,
+`r figureSpec()$width` mm wide.
+
+## 2. Pick the journal's size
+
+`figureSpec()` holds the size of a figure. Its presets are `"default"` and
+seven journals (*Metabolomics*, *Nature*, *Analytical Chemistry*, *Elsevier*,
+*PLOS*, *Bioinformatics* and *Cell Press*; see `?figureSpec`), each at three
+column widths. This table asks `figureSpec()` for the width, in millimeters,
+of every preset and column. Then it takes Nature's single column:
+
+```{r preset-widths}
+presets <- c(
+    "default", "metabolomics", "nature", "analchem",
+    "elsevier", "plos", "bioinformatics", "cell"
+)
+columns <- c("single", "oneHalf", "double")
+widths <- vapply(columns, function(column) {
+    vapply(presets, function(preset) {
+        figureSpec(preset, columns = column)$width
+    }, numeric(1))
+}, numeric(length(presets)))
+widths
+
+spec <- figureSpec("nature", columns = "single")
+spec
+```
+
+The height is the width times `aspectRatio` (0.72 unless you give another
+one, or give `height` in millimeters). The text size, the line weight and
+the resolution (dpi) come from the preset too.
+
+## 3. Save it as a PDF and as a TIFF
+
+`saveFigure()` takes the size of the file from `spec`, and the file type from
+the end of the file name. The files go to a temporary folder here; give a
+path of your own instead.
+
+```{r save-files}
+pdfFile <- file.path(tempdir(), "volcano-nature.pdf")
+tiffFile <- file.path(tempdir(), "volcano-nature.tiff")
+saveFigure(p, pdfFile, spec = spec)
+saveFigure(p, tiffFile, spec = spec)
+```
+
+## 4. Check the size of the file
+
+A TIFF file records its width and height in pixels. The small function below
+reads them back with base R; divided by the resolution, they give the size in
+millimeters.
+
+```{r read-back}
+tiffPixels <- function(file) {
+    bytes <- readBin(file, "raw", file.size(file))
+    endian <- if (rawToChar(bytes[1:2]) == "II") "little" else "big"
+    number <- function(at, size) {
+        readBin(
+            bytes[at + seq_len(size)], "integer",
+            size = size, endian = endian, signed = size > 2L
+        )
+    }
+    start <- number(4L, 4L)
+    entries <- start + 2L + 12L * (seq_len(number(start, 2L)) - 1L)
+    tags <- vapply(entries, number, integer(1), size = 2L)
+    values <- vapply(entries + 8L, number, integer(1), size = 2L)
+    c(width = values[tags == 256L], height = values[tags == 257L])
+}
+
+pixels <- tiffPixels(tiffFile)
+pixels
+round(pixels / spec$dpi * 25.4, 1)
+```
+
+## 5. Look at the narrow version
+
+A figure at a column's width has less room than the one on your screen. To
+see it as the journal will, save it once more as a PNG and open the file.
+
+```{r save-png}
+pngFile <- file.path(tempdir(), "volcano-nature.png")
+saveFigure(p, pngFile, spec = spec, verbose = FALSE)
+```
+
+This is that file, shown at its own width of `r spec$width` mm:
+
+```{r show-png, echo = FALSE}
+## Page machinery, not part of the task: the PNG is put into the page itself,
+## because the website keeps no files from the temporary folder.
+knitr::asis_output(sprintf(
+    "<img src=\"%s\" alt=\"%s\" style=\"width: %smm;\">",
+    knitr::image_uri(pngFile),
+    "The volcano plot saved at the single-column width of Nature.",
+    spec$width
+))
+```
+
+Compared with the wide figure of step 1, the counts above the panel are plain
+colored text instead of filled labels, and the feature names stand beside
+their points. That is on purpose: a figure of the default style saved
+narrower than 100 mm is drawn as if it had been made at that width
+(`?figureOptions`, section "Saving"). Where names crowd, as on the right
+here, the `labels` option of the plot sets how many are written.
+
+## 6. Set the size once for the session
+
+`setFigureDefaults()` takes the arguments of `figureSpec()` and makes them the
+default of the session: every plot and every `saveFigure()` without a `spec`
+then uses them. `setFigureDefaults(reset = TRUE)` returns to the package
+defaults (`?setFigureDefaults`); the defaults also end with the R session.
+
+```{r session-default}
+setFigureDefaults(preset = "nature", columns = "single")
+sessionFile <- file.path(tempdir(), "volcano-session.tiff")
+saveFigure(p, sessionFile)
+tiffPixels(sessionFile)
+
+setFigureDefaults(reset = TRUE)
+setFigureDefaults()
+```
+
+## Where next
+
+- [Figures and reporting](figures-and-reporting.html): the six styles,
+  the palettes, the options every plot shares, and what changes in a narrow
+  figure.
+- `?figureSpec`, `?saveFigure` and `?setFigureDefaults`: every argument.
+
+## Session info
+
+```{r session-info}
+sessionInfo()
+```

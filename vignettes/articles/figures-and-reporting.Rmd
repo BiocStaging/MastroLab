@@ -1,0 +1,681 @@
+---
+title: "Figures and reporting: the figure system, journal export, methods text, and reports"
+output: BiocStyle::html_document
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+    collapse = TRUE,
+    comment = "#>"
+)
+```
+
+## What you will learn
+
+MastroLab draws each kind of figure with its own function: `plotVolcano()`,
+`plotScores()`, `plotRSD()` and 36 more. Every one of them takes the same
+options, with the same names. What you learn on one plot works on all the
+others. This tutorial is the guide to that figure system. You will:
+
+1. Draw a finished figure with one call and no options.
+2. Adjust it through the shared options, a few at a time: titles and labels,
+   palette and colors, group order, legend, sizes, panel shape, axis limits,
+   and point edge.
+3. Choose a style and a palette. There are six styles: the two house
+   styles, Mastro (the default) and Ring, and four plain ones.
+4. Set your choices once for the whole session with `setFigureDefaults()`.
+5. Save a figure at a journal's size with `figureSpec()` and `saveFigure()`.
+6. Get the numbers behind a figure with `plotData()`, and add `ggplot2`
+   layers for the rare case the options do not cover.
+7. Write the Methods text with `methodsText()` and build the three reports
+   (`reportQC()`, `reportAssessment()`, `reportResults()`).
+
+## Before you start
+
+- A plot function draws results that are already stored in the object. It
+  never runs a statistical test. So run your analysis first, then plot.
+- All shared options are described on one help page: `?figureOptions`.
+- Leaving an option out (its value is then `NULL`) means "use the default".
+- This tutorial uses the `patchwork` package, only to put small plots next
+  to each other.
+
+## The pipeline
+
+```
+assessDrift() -> correctDrift() -> qcMetrics(from = "driftCorrected")
+    -> filterFeatures() -> pretreat() -> fitPCA() / testContrast()
+    -> plotVolcano() / plotScores() / plotFeature() / ...   one function per plot
+         what decides the look, weakest to strongest:
+         style < setFigureDefaults() < spec = figureSpec() < options of the call
+         style: "mastro" (default) or "ring", the house styles;
+                "bold", "modern", "journal" or "prism", the plain styles
+    -> plotData()                                  the numbers behind a figure
+    -> saveFigure(spec = figureSpec("nature"))     a file at journal size
+    -> methodsText() -> reportQC() / reportAssessment() / reportResults()
+```
+
+## The data
+
+We run a short analysis on `exampleData()` (a simulated two-batch LC-MS dataset
+of 110 features across 32 injections with pooled QCs, dilution QCs, blanks, and
+two study groups of eight samples), so that there are stored results to draw.
+On `exampleData()`, `assessDrift()` suggests `"none"` (if `suggested()` returns
+`NA` on another study, this tutorial applies `"loess"` as a stated default, not
+tested on those data; see
+[Drift and batch correction](drift-and-batch-correction.html)).
+Likewise, if `assessNormalization()` with `measuredFactor = "osmolality"`
+returns `NA` (see
+[Choosing processing methods with evidence](choosing-methods-with-evidence.html)),
+the workflow applies `"pqn"` explicitly as this tutorial's default. The
+contrast is tested on the transformed, unimputed values as measured; imputation
+and scaling are applied afterward only for complete-matrix PCA.
+
+```{r workflow}
+library(MastroLab)
+
+ex <- exampleData()
+ex <- assessDrift(
+    ex,
+    candidates = c("none", "linear", "loess"),
+    seed = 42L,
+    verbose = FALSE
+)
+driftMethod <- suggested(ex, "assessDrift")
+if (is.na(driftMethod)) driftMethod <- "loess"
+ex <- correctDrift(ex, method = driftMethod, verbose = FALSE)
+ex <- qcMetrics(ex, from = "driftCorrected", verbose = FALSE)
+ex <- filterFeatures(ex, verbose = FALSE)
+ex <- assessNormalization(
+    ex,
+    candidates = c("none", "pqn", "mdfc"),
+    measuredFactor = "osmolality",
+    seed = 42L,
+    verbose = FALSE
+)
+normMethod <- suggested(ex, "assessNormalization")
+if (is.na(normMethod)) {
+    normMethod <- "pqn"
+}
+pipe <- mastroPipeline(
+    normalizeSamples = normMethod,
+    transformValues = "log"
+)
+ex <- suppressWarnings(pretreat(ex, pipeline = pipe, verbose = FALSE))
+ex <- suppressWarnings(testContrast(
+    ex,
+    group = "group",
+    contrast = c("treated", "control"),
+    verbose = FALSE
+))
+ex <- imputeMissing(ex, method = "halfMin", verbose = FALSE)
+ex <- scaleFeatures(ex, method = "pareto", verbose = FALSE)
+ex <- fitPCA(ex, verbose = FALSE)
+ex <- suppressWarnings(assessRobustness(
+    ex,
+    from = "driftCorrected",
+    normalization = c("pqn", "mdfc"),
+    transformation = c("log", "glog"),
+    group = "group",
+    contrast = c("treated", "control"),
+    verbose = FALSE
+))
+```
+
+## Step by step
+
+### 1. One plot, no options
+
+Give a plot function the object. That is enough for a finished figure.
+
+```{r volcano, fig.width = 5.9, fig.height = 4.4, fig.alt = "Default MastroLab volcano plot for treated versus control showing log2 fold change against minus log10 p-value."}
+plotVolcano(ex, "treated_vs_control")
+```
+
+Everything in this figure was read from the stored test:
+
+- The title names the comparison and the test. The subtitle gives the data
+  layer, the cutoffs and how many features pass them.
+- The strongest features carry their names. The counts at the top say how
+  many features are higher and lower in the treated group. Each count
+  stands in a rounded box of its color (a "pill").
+- "Higher in treated" has the color of the treated group, "lower in treated"
+  the color of the control group. A group keeps its color in every figure.
+- The panel is square, and there is no legend, because the counts already
+  say what the colors mean.
+- The small plum line and the words "Comparison of groups" above the title
+  are MastroLab's mark. It names the family of the plot (see the table
+  below). The axes stop at their first and last tick and do not meet in the
+  corner. Both belong to the default style, Mastro; step 3 shows the other
+  styles.
+
+Each plot has its own function and its own help page:
+
+| Family | Functions | Shown in the tutorial |
+|---|---|---|
+| Quality control | `plotRSD()`, `plotDRatio()`, `plotRunOrder()`, `plotFeatureOrder()`, `plotRLA()`, `plotInternalStandards()`, `plotMissingness()`, `plotQCScores()`, `plotFlags()`, `plotReadiness()`, `plotLineage()` | Import and quality control (`plotQCScores()`: Validated multivariate models) |
+| Assessment | `plotAssessmentSummary()`, `plotAssessmentDifferences()`, `plotAssessmentRLE()`, `plotAssessmentRSD()`, `plotMeanSD()`, `plotSymmetry()`, `plotDisagreement()` | Choosing processing methods with evidence; Drift and batch correction |
+| Comparison of groups | `plotVolcano()`, `plotEffects()`, `plotPValues()`, `plotFeature()`, `plotHeatmap()`, `plotCorrelation()`, `plotOverlap()`, `plotDetection()` | Statistics that hold up; this tutorial (`plotDetection()`: Two groups, no pooled QCs) |
+| Model | `plotScores()`, `plotCVScores()`, `plotSPlot()`, `plotVIP()`, `plotPermutation()`, `plotROC()`, `plotLoadings()`, `plotScree()` | Validated multivariate models (`plotROC()`: Statistics that hold up) |
+| Robustness | `plotSpecCurve()`, `plotRobustnessVolcano()`, `plotRobustnessHeatmap()`, `plotPipelineOverlap()`, `plotStageVariance()` | Statistics that hold up |
+
+### 2. The shared options
+
+The options below exist on every plot function. We try them on the PCA
+scores plot. Its own argument `samples = "study"` draws the study samples
+only (the pooled QCs and blanks stay in the data).
+
+#### Titles and labels
+
+The title options (`title`, `subtitle`, `caption`) and axis-label options
+(`xlab`, `ylab`) follow the same rule: leave the option out
+to get the generated text, give your own text in quotes, or give `FALSE` to
+remove the text.
+
+```{r titles, fig.width = 3.6, fig.height = 3.9, out.width = "50%", fig.retina = 1, fig.alt = "PCA scores plot of treated and control study samples demonstrating custom title, removed subtitle, and custom caption."}
+plotScores(
+    ex, samples = "study",
+    title = "Treated and control samples",
+    subtitle = FALSE,
+    caption = "Study samples only"
+)
+```
+
+The generated axis titles carry information (here the share of variance of
+each component; on a volcano, the direction of the comparison). Replace them
+with `xlab` and `ylab` only when your text says the same.
+
+#### Colors, palette, and group order
+
+- `palette` chooses a ready-made palette by name.
+- `colors` gives your own colors. Name them by group, as below, or give them
+  without names in the order of the groups. `colors` wins over `palette`.
+- `order` changes the order of the groups. Colors follow the order: the
+  first group takes the first color.
+
+```{r colors, fig.width = 8.4, fig.height = 3.4, fig.retina = 1, fig.alt = "Three side-by-side PCA scores plots comparing a named palette, explicit group colors, and reversed group order."}
+p1 <- plotScores(ex, samples = "study", palette = "okabeIto")
+p2 <- plotScores(
+    ex, samples = "study",
+    colors = c(control = "grey35", treated = "#d1495b")
+)
+p3 <- plotScores(ex, samples = "study", order = c("treated", "control"))
+patchwork::wrap_plots(p1, p2, p3)
+```
+
+From left to right: the Okabe-Ito palette, your own two colors, and the
+default palette with the treated group first, so that it takes the plum
+and the control group the teal. A group name that does not exist in the plot
+is an error that lists the groups, so a typing mistake cannot recolor the
+wrong group without notice.
+
+#### Legend and sizes
+
+- `legend` sets where the legend sits. Pass `"right"`, `"bottom"`, `"top"`, or
+  `"left"` to place it. Pass `"none"` for no legend. In the default style a scores plot writes the
+  names of the groups on the plot and has no legend. Give `legend` a place
+  to get a legend in place of the names; `"none"` removes the names too.
+- `fontSize` is the size of the text in points. The title is a little larger
+  (1.1 times) and the axis numbers a little smaller (0.9 times).
+- `pointSize` is the size of the points. `pointAlpha` is their opacity, from
+  0 (invisible) to 1 (solid); lower it when points overlap.
+
+```{r legend_sizes, fig.width = 8.4, fig.height = 3.4, fig.retina = 1, fig.alt = "Three side-by-side PCA scores plots illustrating smaller font size, larger semi-transparent points, and legend placement."}
+p1 <- plotScores(ex, samples = "study", fontSize = 8)
+p2 <- plotScores(ex, samples = "study", pointSize = 4, pointAlpha = 0.5)
+p3 <- plotScores(ex, samples = "study", legend = "right")
+patchwork::wrap_plots(p1, p2, p3)
+```
+
+From left to right: smaller text, larger half-transparent points, and a legend
+on the right in place of the names on the plot.
+
+The opacity option is called `pointAlpha`, not `alpha`, because `alpha` is
+already the significance cutoff of the plots that have one (as in
+`testContrast(alpha =)`).
+
+#### Panel shape, axis limits and point edge
+
+- `aspect` is the shape of the panel: its height divided by its width.
+  Scatter plots and the panels of `plotFeature()` are square (1) by
+  default. A number gives another shape; `FALSE` lets the panel fill the
+  figure. Most other plots (curves over injection order, bar charts,
+  histograms) fill the figure by default; each help page says which.
+- `xlim` and `ylim` zoom in on a range of the axis. Nothing is dropped from
+  the data: `plotData()` still returns every row.
+- `pointEdge` is the outline of the points. In the default style it is a
+  thin black line. `FALSE` removes it; a color name, such as `"white"`,
+  draws the edge in that color.
+
+```{r shape_limits_edge, fig.width = 8.4, fig.height = 3.4, fig.retina = 1, fig.alt = "Three side-by-side PCA scores plots illustrating custom aspect ratio, zoomed axis limits, and point-outline styling."}
+p1 <- plotScores(ex, samples = "study", aspect = 0.6)
+p2 <- plotScores(ex, samples = "study", xlim = c(1, 4), ylim = c(-3, 3))
+p3 <- plotScores(ex, samples = "study", pointEdge = FALSE)
+patchwork::wrap_plots(p1, p2, p3)
+nrow(plotData(p2)) == nrow(plotData(p3))
+```
+
+From left to right: a wide panel, a zoom on the treated samples, and points
+without an edge. The middle plot shows
+`r sum(plotData(p2)$shapeVar == "study" & plotData(p2)$c1 >= 1 & plotData(p2)$c1 <= 4 & plotData(p2)$c2 >= -3 & plotData(p2)$c2 <= 3)`
+study samples, but its data are complete. Say in the figure legend when you
+have zoomed in, because points outside the range lie outside the frame.
+
+#### Options that only some plots have
+
+Four more options exist wherever they mean something, with the same name:
+
+- `order`: the order of the groups (plots that draw groups).
+- `samples`: which sample types to draw (plots of samples, as above).
+- `labels`: which features get their name written next to their point: a
+  number (so many of the strongest features, 0 for none) or the names.
+- `highlight`: features to mark with a black ring.
+
+Step 6 uses `labels` and `highlight` on the volcano.
+
+### 3. Six styles
+
+A style is the general look of a figure. `style` takes six names. Two are
+MastroLab's own house styles: `"mastro"`, the default, and `"ring"`. Four
+are plain styles: `"bold"`, `"modern"`, `"journal"` and `"prism"`.
+
+#### The two house styles
+
+Both house styles have thick axis lines, bold text and large points. Both
+draw a figure so that you can recognize it as MastroLab's:
+
+- The axes stop at their first and last tick and do not meet in the corner.
+- The family of the plot stands above the title in plum: "Quality control",
+  "Assessment", "Comparison of groups", "Model" or "Robustness". Mastro
+  puts it under a short line, Ring in a tag. `title = FALSE` removes it
+  together with the title.
+- Counts printed on a plot stand in a pill of their color.
+- The groups of a scores plot are named on the plot, each in a pill of its
+  color, so the plot needs no legend.
+- The names of features keep clear of every point.
+
+The two styles differ in how they draw the data:
+
+| What is drawn | `"mastro"` | `"ring"` |
+|---|---|---|
+| Points | filled, with a thin black edge | a pale disc inside a ring of the group's color |
+| Two cutoffs (the fold-change cutoffs of a volcano) | two dashed lines | a shaded band between them |
+| The values of one feature in each group | the points, a bar at the median and a line from the first to the third quartile | a rain cloud: the points, the median and the quartiles, with the density of the points drawn beside them |
+| Bars of one series | lollipops: a stem with a dot at the value | bars with a rounded end |
+| The cells of a heatmap | separate cards | discs; a larger disc is a larger value |
+
+The first figure shows the scores plot in four styles: the two house styles
+in the top row, and two plain styles in the bottom row.
+
+```{r styles, fig.width = 6.4, fig.height = 6.8, fig.alt = "Four-panel PCA scores comparison showing the Mastro and Ring house styles in the top row and two plain styles in the bottom row."}
+p1 <- plotScores(ex, samples = "study",
+    title = "Mastro", subtitle = FALSE)
+p2 <- plotScores(ex, samples = "study", style = "ring",
+    title = "Ring", subtitle = FALSE)
+p3 <- plotScores(ex, samples = "study", style = "bold",
+    title = "Bold", subtitle = FALSE)
+p4 <- plotScores(ex, samples = "study", style = "modern",
+    title = "Modern", subtitle = FALSE)
+patchwork::wrap_plots(p1, p2, p3, p4, nrow = 2)
+```
+
+`style = "bold"` is the way back to a plain figure. It has the same thick
+lines, bold text and large points as the house styles, but the axes meet in
+the corner, there is no mark above the title, and the groups are in a
+legend.
+
+The next figure shows the forms a scores plot does not have: the bars of a
+scree plot (`plotScree()`) and the cells of the pipeline-overlap heatmap
+(`plotPipelineOverlap()`), each in Mastro and then in Ring.
+
+```{r house_forms, fig.width = 8.4, fig.height = 3, fig.alt = "Comparison of scree plot and pipeline-overlap heatmap forms between the Mastro style and the Ring style."}
+p1 <- plotScree(ex, title = "Mastro: lollipops", subtitle = FALSE)
+p2 <- plotScree(ex, style = "ring",
+    title = "Ring: rounded bars", subtitle = FALSE)
+p3 <- plotPipelineOverlap(ex, legend = "none",
+    title = "Mastro: cards", subtitle = FALSE)
+p4 <- plotPipelineOverlap(ex, style = "ring", legend = "none",
+    title = "Ring: discs", subtitle = FALSE)
+patchwork::wrap_plots(p1, p2, p3, p4, nrow = 1)
+```
+
+A lollipop's dot and a bar's rounded end are at the value, not beyond it.
+The rounded bar also prints its value. The four pipelines of this
+example find nearly the same features, so all cells have nearly the same
+color and the discs nearly the same size.
+
+The last figure shows the volcano of step 1 in Ring, and one feature in
+both house styles:
+
+```{r house_values, fig.width = 10, fig.height = 4.2, fig.alt = "Volcano plot in the Ring style alongside single-feature group plots comparing the Mastro and Ring house styles."}
+p1 <- plotVolcano(ex, "treated_vs_control", style = "ring", subtitle = FALSE)
+p2 <- plotFeature(ex, result = "treated_vs_control", topN = 1L,
+    title = "Mastro: median bar", subtitle = FALSE)
+p3 <- plotFeature(ex, result = "treated_vs_control", topN = 1L,
+    style = "ring", title = "Ring: rain cloud", subtitle = FALSE)
+patchwork::wrap_plots(p1, p2, p3, widths = c(1.25, 1, 1))
+```
+
+On the left, the band covers the fold changes smaller than two-fold, where
+step 1 had two dashed lines. In the middle, `plotFeature()` shows every
+sample as a point, the median of each group as a bar and its quartiles as a
+thin line. It prints the number of samples under each group, and draws the
+stored adjusted p-value (`q`) as a bracket between the two groups that were
+compared.
+
+On the right, Ring draws the same values as a rain cloud: the points, and
+beside them the median (a dot), the quartiles (a line) and the shape of
+the points' distribution. The shape is a description of the points you
+see, not a new result. A rain cloud needs at least eight values in every
+group; with fewer, Ring draws the median bar of Mastro. Without `subtitle
+= FALSE`, the subtitle of each plot says what its marks are.
+
+#### The four plain styles
+
+- `"bold"`: thick axis lines, bold text, large points with a thin black
+  edge. Made for talks and posters.
+- `"modern"`: no axis lines, a light grid.
+- `"journal"`: thin lines, plain text, small points. Steps 5 and 6 draw it.
+- `"prism"`: hands the look to the `ggprism` package and needs that package
+  installed.
+
+Where Mastro draws a median bar (and Ring draws a rain cloud when every group
+has at least eight values, or a median bar with fewer), the plain styles draw a
+box plot.
+They draw ordinary bars, heatmaps as tiles, counts as plain colored text,
+and groups in a legend.
+
+#### When a figure is narrow
+
+Pills and names on the plot need room. In a figure narrower than 100 mm the
+house styles draw counts as plain colored text and the groups in a legend,
+as Bold does. The width that counts is the width in the figure
+specification (150 mm unless you change it; step 6), not the size of the
+window on your screen. The single-column sizes of all journal presets are
+narrower than 100 mm (84 to 90 mm), so a single-column figure does not have
+pills. Names on the plot also give way to a legend in four cases:
+
+- the plot has more than six groups;
+- the `ggrepel` package is not installed;
+- you give `legend`;
+- a group is scattered over the plot in many small clusters (some embeddings),
+  so that no single place stands for it.
+
+A group that lies in two places, as with two batches, is named beside the
+larger one.
+
+Every style takes its sizes from the figure specification, so a style
+does not break a journal's size limits.
+
+The default style and the default palette are both called `"mastro"`, but
+they are separate options. `style = "bold"` keeps the MastroLab colors;
+`palette = "okabeIto"` keeps the house style.
+
+### 4. The palettes
+
+`mastroPalette()` returns the colors of a palette. The default,
+`"mastro"`, is MastroLab's own: plum and teal first, then six more colors,
+chosen so that every pair stays apart for readers with red-green color
+blindness. The others are `"okabeIto"`, `"tolBright"`, and the two color
+maps `"plasma"` and `"viridis"`. Ordered values, such as a color bar, are
+drawn in plasma; `palette = "viridis"` draws them in viridis.
+
+```{r palette_colors}
+mastroPalette()
+mastroPalette("okabeIto", n = 3)
+```
+
+```{r palettes, fig.width = 6, fig.height = 2, fig.alt = "Color swatch strip comparing the five built-in MastroLab palettes: viridis, plasma, tolBright, okabeIto, and mastro."}
+swatches <- do.call(rbind, lapply(
+    c("viridis", "plasma", "tolBright", "okabeIto", "mastro"),
+    function(name) {
+        data.frame(
+            palette = name,
+            position = seq_along(mastroPalette(name)),
+            color = mastroPalette(name)
+        )
+    }
+))
+swatches$palette <- factor(swatches$palette, levels = unique(swatches$palette))
+
+ggplot2::ggplot(swatches, ggplot2::aes(position, palette, fill = color)) +
+    ggplot2::geom_tile(colour = "white", linewidth = 1.5) +
+    ggplot2::scale_fill_identity() +
+    ggplot2::labs(x = "Group number", y = NULL) +
+    themeMastro()
+```
+
+This swatch figure is an ordinary `ggplot2` plot: `themeMastro()` gives any
+`ggplot2` figure of your own MastroLab's text, lines and background. The
+mark above the title and the axes that stop at their ticks are added by
+the plot functions, so a figure of your own does not have them.
+
+Three rules keep colors consistent:
+
+- Groups take colors by their position: the first group the first color, in
+  every figure.
+- Some colors are reserved and never mean a group: near-black for pooled QCs,
+  light gray for "not significant" and for blanks.
+- The MastroLab palette has eight colors, `"okabeIto"` and `"tolBright"`
+  seven. With more groups the colors repeat, and a warning says so. Give
+  one color per group with `colors`, or split the figure.
+
+### 5. Set your defaults once
+
+`setFigureDefaults()` sets the style and the palette (and, if you wish, the
+journal preset of step 6) for every plot of the session, so that you do not
+repeat them in each call.
+`setFigureDefaults(reset = TRUE)` returns to the package defaults.
+
+```{r defaults, fig.width = 4.6, fig.height = 3.3, out.width = "65%", fig.retina = 1, fig.alt = "Two-feature group comparison plot rendered with session-wide journal style and okabeIto palette defaults."}
+setFigureDefaults(style = "journal", palette = "okabeIto")
+plotFeature(ex, result = "treated_vs_control", topN = 2L)
+setFigureDefaults(reset = TRUE)
+```
+
+This is the same kind of figure as the right-hand panel of the last figure
+of step 3, drawn in the Journal style. Every sample is a point on top of a
+box (median and quartiles), where Mastro draws a median bar (and Ring draws a
+rain cloud at eight or more values per group). The points have the
+Okabe-Ito palette colors on plain black-ink axes.
+
+When several settings disagree, the more specific one wins. From weakest to
+strongest: the style's own defaults, `setFigureDefaults()`, the `spec` given
+to a plot, and the options written in the call.
+
+### 6. Journal sizes and saving (`figureSpec()`, `saveFigure()`)
+
+A figure specification holds the size of a figure in millimeters, its text
+size in points, its line weight and its resolution. Presets cover seven
+journals, each in `"single"`, `"oneHalf"` or `"double"` column width:
+
+- `"metabolomics"`, `"nature"`, `"analchem"`, `"elsevier"`
+- `"plos"`, `"bioinformatics"`, `"cell"`
+
+```{r figure_spec}
+specNature <- figureSpec("nature", columns = "single", aspectRatio = 1)
+specNature
+```
+
+`aspectRatio` is the height of the saved file divided by its width (0.72
+by default; 1 suits a square panel). It is not `aspect`, which is the shape
+of the panel inside the figure.
+
+Draw the plot with the specification and look at it at the size of the
+page. Here two features are named with `labels` and a third is ringed with
+`highlight`:
+
+```{r journal_volcano, fig.width = 3.5, fig.height = 3.5, out.width = "50%", fig.alt = "Single-column journal-sized volcano plot in the journal style with two labeled features and one highlighted feature."}
+pVolcano <- plotVolcano(
+    ex, "treated_vs_control",
+    labels = c("M0013", "M0012"), highlight = "M0008",
+    subtitle = FALSE, style = "journal", spec = specNature
+)
+pVolcano
+```
+
+A single column of Nature is 89 mm wide. At that width a house style would
+also print its counts as plain colored text (step 3, "When a figure is
+narrow").
+
+Then save it with the same specification. `saveFigure()` takes the size of
+the file, the text sizes, the line weight and the resolution from `spec`. It
+keeps everything else as you made it: style, palette, colors, legend and
+the other options. A figure of a house style that you made wide and save
+narrower than 100 mm is drawn as if made at that width: plain counts, and
+groups in a legend.
+
+```{r save_figure}
+pdfOut <- tempfile(fileext = ".pdf")
+tiffOut <- tempfile(fileext = ".tiff")
+saveFigure(pVolcano, pdfOut, spec = specNature)
+saveFigure(pVolcano, tiffOut, spec = specNature, verbose = FALSE)
+
+c(pdfBytes = file.size(pdfOut), tiffBytes = file.size(tiffOut))
+```
+
+The file type follows the file name: `.pdf`, `.svg` and `.eps` for vector
+files. Use `.png` and `.tiff` for images. `saveFigure()` warns when text, lines
+or resolution fall below what the journal accepts. On macOS, SVG export and
+font embedding in PDF and EPS figures require [XQuartz](https://www.xquartz.org)
+(see [CRAN's macOS R page](https://cran.r-project.org/bin/macosx/)); without
+it, `saveFigure()` still writes PDF, EPS, PNG and TIFF files and warns that
+fonts are not embedded.
+
+### 7. The numbers behind a figure (`plotData()`)
+
+`plotData()` returns the table a figure was drawn from, for a source-data
+file or for a figure of your own.
+
+```{r plot_data}
+volcanoData <- plotData(pVolcano)
+head(volcanoData[, c("log2FC", "adjPValue", "negLog10P", "direction")], 4)
+```
+
+### 8. When the options are not enough: add `ggplot2` layers
+
+A MastroLab figure is a `ggplot2` object. For the rare thing the options do
+not cover, add a layer or a theme setting with `+`, as on any `ggplot2` plot.
+
+```{r layers, fig.width = 3.6, fig.height = 3.9, out.width = "50%", fig.retina = 1, fig.alt = "PCA scores plot of study samples customized with an added ggplot2 text annotation and theme adjustment."}
+plotScores(ex, samples = "study", legend = "bottom") +
+    ggplot2::annotate("text", x = 2, y = 2.8, label = "8 per group") +
+    ggplot2::theme(legend.title = ggplot2::element_blank())
+```
+
+Here a line of text is written into the panel, and the legend loses its
+title ("group"). Adding a complete theme, such as `ggplot2::theme_bw()`,
+replaces the whole look and removes the mark above the title.
+
+### 9. Methods text from the record (`methodsText()`)
+
+Every step recorded its settings, its input and output layers, its seeds
+and its citations in `provenance(ex)`. `methodsText()` writes the Methods
+paragraph and the BibTeX entries from that record.
+
+```{r methods_text}
+mt <- methodsText(ex, format = "text")
+mt
+```
+
+The start of the bibliography:
+
+```{r bibtex_preview}
+cat(substr(mt$bibtex, 1L, 520L), "...\n")
+```
+
+### 10. The three reports
+
+Three functions assemble what is stored into a report, one for each part of
+a study. With `outputFile = NULL` they return the summary; with an `.html`
+path they write a self-contained report through `rmarkdown`. The reports
+draw their figures with the same plot functions, in your session's style and
+palette.
+
+```{r reports}
+qcRep <- reportQC(ex, outputFile = NULL, verbose = FALSE)
+assessRep <- reportAssessment(ex, outputFile = NULL, verbose = FALSE)
+resRep <- reportResults(ex, outputFile = NULL, verbose = FALSE)
+
+resRep
+```
+
+## What to look for
+
+- Check text at print size: a figure made 180 mm wide with 10 pt text has
+  4.7 pt text when it is squeezed into an 84 mm column. Choose the journal
+  and the column width in `figureSpec()` first, then judge whether labels
+  are crowded.
+- Keep one color per group: the treated group should have the same color in
+  the volcano, the scores plot and the feature plots. It does unless you
+  change `colors` or `order` in one figure only.
+- In `plotFeature()`, look at the points, not only a summary, whatever the
+  style draws (a median bar, a box or a rain cloud). Check
+  whether a difference comes from all samples or from one extreme sample,
+  and read the number of samples printed under each group.
+- Check the complete record in `methodsText()`: every choice in your manuscript
+  should match the steps, seeds and pipeline digest that `methodsText(ex)`
+  prints.
+
+## Common pitfalls
+
+- Changing the look in one figure only: a color, an order or a style
+  given in a single call applies to that figure only. Use
+  `setFigureDefaults()` for the style and palette; keep your own colors in
+  one named vector and pass it as `colors` to every plot.
+- Do not expect pills in a single-column figure: under 100 mm of width the
+  house styles print plain counts and a legend. This is intended: the pills
+  and the names on the plot would not fit.
+- Do not zoom without saying so: `xlim` and `ylim` hide the points outside
+  the range. They remain in `plotData()`; say in the figure legend that the
+  axis was cut.
+- Do not mix up `aspect` and `aspectRatio`: `aspect` shapes the panel;
+  `figureSpec(aspectRatio =)` shapes the saved file.
+- Do not plot scaled values as abundances: Pareto and unit-variance scaling
+  divide each metabolite by a function of its standard deviation, so the
+  sizes of differences are lost. Leave `from = NULL` in `plotFeature()` to read
+  the unscaled layer (see [Statistics that hold up](statistics-that-hold-up.html)).
+- Avoid rainbow and red-green colors: they distort gradients and exclude
+  color-blind readers (Crameri et al., 2020). Keep the MastroLab palette
+  (or `"okabeIto"`, `"tolBright"`) for groups and plasma or viridis for
+  ordered values.
+- Do not write the Methods from memory: hand-written methods often misstate
+  thresholds, normalization variants or the multiple-testing procedure.
+  Generate `methodsText(ex)` from the final object saved with your study.
+
+## What to report
+
+Keep the vector figures written by `saveFigure()`, the tables from
+`plotData()` when a journal asks for source data, and the text and BibTeX
+entries from `methodsText(ex)` (they include software versions and the
+pipeline digest). Keep the HTML reports (`reportQC()`, `reportAssessment()`,
+`reportResults()`) as supplementary material. State in the figure legend any
+axis you cut with `xlim` or `ylim`.
+
+## Functions used
+
+- Figure plots: `plotVolcano()`, `plotScores()`, `plotFeature()`, `plotScree()`
+- Figure overlap and options: `plotPipelineOverlap()` (and the shared options
+  of every plot function, `?figureOptions`), `plotData()`
+- Themes, palettes and export: `mastroPalette()`, `themeMastro()`,
+  `setFigureDefaults()`, `figureSpec()`
+- Saving figures: `saveFigure()`
+- Methods text and reports: `methodsText()`, `reportQC()`,
+  `reportAssessment()`, `reportResults()`
+- Data and drift: `exampleData()`, `assessDrift()`, `correctDrift()`,
+  `qcMetrics()`
+- Filtering and normalization: `filterFeatures()`, `assessNormalization()`,
+  `suggested()`, `mastroPipeline()`
+- Preprocessing and modeling: `pretreat()`, `testContrast()`,
+  `imputeMissing()`, `scaleFeatures()`
+- Ordination and robustness: `fitPCA()`, `assessRobustness()`
+
+## References
+
+- Crameri F, Shephard GE, Heron PJ (2020) The misuse of colour in science
+  communication. *Nat Commun* 11(1):5444. `doi:10.1038/s41467-020-19160-7`
+
+## Session info
+
+```{r session_info}
+sessionInfo()
+```

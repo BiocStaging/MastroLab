@@ -1,0 +1,375 @@
+---
+title: "Glossary"
+output: BiocStyle::html_document
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+    collapse = TRUE,
+    comment = "#>"
+)
+```
+
+## About this glossary
+
+A page to come back to: the words of the tutorials, each in one plain
+sentence, in alphabetical order, with the MastroLab functions where you meet
+it and, where the package gives one, its reference. Definitions follow the
+package's help pages and method cards (`methodInfo()`). The pooled QC, the
+blank and the dilution QC are described by what MastroLab does with them.
+
+## The words
+
+### Adjusted p-value
+
+A p-value adjusted by a multiple-testing procedure, across the features
+tested: a feature counts as significant when its adjusted p-value is below
+`alpha`, the false discovery rate (FDR) threshold, 0.05 by default.
+
+- *In MastroLab:* `testContrast()` returns column `adjPValue`
+  (Benjamini-Hochberg, `adjustMethod = "BH"`, by default). `plotVolcano()` uses
+  it, and `plotFeature()` calls it the q-value.
+
+### Batch effect
+
+A shift of the intensities between batches, part of the unwanted technical
+variation that batch correction removes.
+
+- *In MastroLab:* `correctBatch()` removes it; `"batchRatio"` is the default
+  the tutorials use (see
+  [Drift and batch correction](drift-and-batch-correction.html)). `assessBatch()`
+  shows held-out QC numbers on QCs left out of the fit without naming a method
+  (`suggested()` returns `NA`).
+
+### Blank
+
+An injection of the sample type `"processBlank"` or `"solventBlank"`: a
+feature whose median in the blanks is above 0.20 of its median in the pooled
+QCs (or in the study samples, without pooled QCs) is flagged. The 0.20 is
+MastroLab's default (`maxBlankRatio`): Broadhurst et al. (2018) report that
+no criteria have been defined or agreed as a standard, and give 5% of the
+median only as an example.
+
+- *In MastroLab:* `qcMetrics()` (`maxBlankRatio`), `filterSamples()`
+  (`excludeBlanks`).
+- *Reference:* Broadhurst et al. (2018),
+  [doi:10.1007/s11306-018-1367-3](https://doi.org/10.1007/s11306-018-1367-3).
+
+### Contrast
+
+A comparison of two groups that you declare, numerator first
+(`contrast = c("treated", "control")`). The reference group comes from
+`contrast`; MastroLab does not guess it.
+
+- *In MastroLab:* `testContrast()`, `assessRobustness()`, `fitOPLSDA()`.
+
+### Cross-validation
+
+Repeated, stratified *k*-fold cross-validation: the model, its scaling
+included, is fitted on the training folds, and its out-of-fold predictions
+give the diagnostic statistics.
+
+- *In MastroLab:* `fitPLSDA()` and `fitOPLSDA()` (`nFolds`, `nRepeats`), with
+  Q2, AUROC and balanced error rate. `plotCVScores()` plots them.
+- *Reference:* Szymanska et al. (2012),
+  [doi:10.1007/s11306-011-0330-3](https://doi.org/10.1007/s11306-011-0330-3).
+
+### D-ratio
+
+The spread of a feature across the pooled QCs as a percentage of its spread
+across the study samples (`100 * SD_QC / SD_study`).
+
+- *In MastroLab:* `qcMetrics()` (column `dRatio`; flagged above
+  `maxDRatio = 50`), `plotDRatio()`.
+- *Reference:* Broadhurst et al. (2018),
+  [doi:10.1007/s11306-018-1367-3](https://doi.org/10.1007/s11306-018-1367-3).
+
+### Detection rate
+
+The share of samples in which a feature is detected, that is, has a
+recorded value above zero, or a gap recorded as outside the range of
+quantification (see `detectedStates` of `qcMetrics()`).
+
+- *In MastroLab:* `qcMetrics()`, in the pooled QCs (`qcDetectionRate`;
+  `minQCDetection = 0.70`) and in the study samples
+  (`minStudyDetection = 0.80`).
+- *References:* Bijlsma et al. (2006),
+  [doi:10.1021/ac051495j](https://doi.org/10.1021/ac051495j); Yang et al.
+  (2015), [doi:10.3389/fmolb.2015.00004](https://doi.org/10.3389/fmolb.2015.00004).
+
+### Dilution QC
+
+An injection of a dilution series (sample type `"dilutionQC"`), with the
+relative amount of sample injected in `colData(x)$dilutionFactor`. Enter 1 for
+the undiluted QC, 0.5 for a two-fold dilution, 0.25 for a four-fold dilution,
+and so on (not the fold dilution 1, 2, 4). A feature whose Pearson correlation
+with this amount, across at least 3 dilution QCs, is below 0.70 is flagged.
+
+- *In MastroLab:* `qcMetrics()` (`minDilutionCor`).
+- *Reference:* Sands et al. (2021),
+  [doi:10.1021/acs.analchem.0c03848](https://doi.org/10.1021/acs.analchem.0c03848).
+
+### Drift
+
+Analytical signal drift within a batch, along the run (injection) order. In a
+study with pooled QCs and injection order, drift is assessed and corrected
+first, before judging and filtering features on `"driftCorrected"`.
+
+- *In MastroLab:* `assessDrift()` compares drift methods on held-out QCs, and
+  `correctDrift()` removes drift (for example `"qcRSC"` or `"loess"`, fitted
+  through the pooled QC injections). `qcMetrics(from = "driftCorrected")` and
+  `filterFeatures()` then judge and filter features on the corrected values.
+  `plotRunOrder()` draws the sample median against injection order.
+- *Reference:* Dunn et al. (2011),
+  [doi:10.1038/nprot.2011.335](https://doi.org/10.1038/nprot.2011.335).
+
+### Fold change (log2FC)
+
+The difference between the group means of a contrast on a base-2 log layer.
+`testContrast()` names the effect `log2FC` only when the layer's log base is
+recorded as 2. Otherwise it names the effect after the layer's scale
+(`log10FC`, `glogDiff`, `diffLinear` and others).
+
+- *In MastroLab:* `testContrast()`, `plotVolcano()`.
+
+### Imputation
+
+Filling in missing values according to the diagnosed missingness
+mechanism, with left-censored methods for values missing not at random
+(MNAR) or with methods for values missing at random (MAR and MCAR).
+
+- *In MastroLab:* `diagnoseMissingness()`, `imputeMissing()`,
+  `assessImputation()`.
+
+### Internal standard
+
+Spiked internal standards are a set of features used differently from the
+analytes: MastroLab keeps them apart, in `altExp(x, "internal_standards")`,
+synchronized with the samples, so that they cannot leak into the analyte
+statistics.
+
+- *In MastroLab:* `normalizeSamples(method = "internalStandard")` and the
+  other standard-based methods, `plotInternalStandards()`.
+
+### Ion mode
+
+The polarity of mass-spectrometry ionization (`"positive"` / ESI+ or
+`"negative"` / ESI−) recorded in `rowData(x)$ionMode`: drift and batch models,
+internal-standard matches, most sample-level normalizations (except
+`"measuredFactor"` and `"eigenMS"`), and the `"log"`, `"glog"`, `"vsn"`,
+`"clr"`, and `"alr"` transformations are computed separately per mode.
+
+- *In MastroLab:* `MastroExperiment()`, `combineIonModes()`,
+  `normalizeSamples()`.
+
+### Janus effect
+
+Across processing pipelines, a feature's `janusFlag` is `TRUE` when it is
+significant with a positive statistic in at least one pipeline and with a
+negative statistic in another. This is stricter than the Janus effect of
+Patel, Burford and Ioannidis (2015), which is defined on effect estimates of
+opposite sign and does not require significance in both directions.
+
+- *In MastroLab:* `assessRobustness()` (`janusFlag`),
+  `plotRobustnessVolcano()`.
+- *Reference:* Patel et al. (2015),
+  [doi:10.1016/j.jclinepi.2015.05.029](https://doi.org/10.1016/j.jclinepi.2015.05.029).
+
+### Layer
+
+Every processing step adds a new layer to the object (raw, driftCorrected,
+batchCorrected, normalized, transformed, imputed, scaled and so on), which
+records its parent layer, the scale of its values and the steps it has had. The
+`"raw"` layer is kept.
+
+- *In MastroLab:* `layers()`, the `from` argument of the steps,
+  `dropLayers()` (which keeps `"raw"`).
+
+### Method card
+
+The human-readable summary of one processing method: its input scale, how
+it handles the internal standards, what the data need, its assumptions, its
+evidence grade and its reference.
+
+- *In MastroLab:* `methodInfo()` (for example `methodInfo("pqn")`),
+  `listMethods()`.
+
+### Multiverse (robustness)
+
+Rerunning a declared test across a user-specified or assessed set of processing
+pipelines to show which findings hold up. The set is gated by the drift check
+when drift varies and at least 5 pooled QCs can be held out, by a measured
+factor when supplied, or ungated when no gate applies. For each feature, the
+share of the pipelines in which it is significant in one direction is `propSig`
+(robustness requires at least two distinct analyses).
+
+- *In MastroLab:* `assessRobustness()`, `plotRobustnessVolcano()`,
+  `plotSpecCurve()`, `plotStageVariance()`.
+- *Reference:* Steegen et al. (2016),
+  [doi:10.1177/1745691616658637](https://doi.org/10.1177/1745691616658637).
+
+### Normalization (PQN, MDFC, total sum)
+
+Adjusting the intensities of each sample to remove differences in dilution
+and loading between samples.
+
+- PQN (probabilistic quotient normalization) divides each sample by the
+  median quotient of its intensities to a reference spectrum (all active
+  non-blank samples by default; needs no pooled QCs or control group), checked
+  by the symmetry factor. Dieterle et al. (2006),
+  [doi:10.1021/ac051632c](https://doi.org/10.1021/ac051632c).
+- MDFC (maximal density fold change) estimates each sample's dilution
+  factor from the kernel-density mode of log2 quotients (also needs no pooled
+  QCs or control group) and resists unbalanced up- or down-regulation. Yu and
+  Huan (2022), [doi:10.1093/bioinformatics/btac355](https://doi.org/10.1093/bioinformatics/btac355);
+  Low et al. (2024), [doi:10.1021/acsmeasuresciau.4c00047](https://doi.org/10.1021/acsmeasuresciau.4c00047).
+- Total sum divides each sample, on the linear scale, by its total
+  intensity relative to the median sample sum. Craig et al. (2006),
+  [doi:10.1021/ac0519312](https://doi.org/10.1021/ac0519312).
+- *In MastroLab:* `normalizeSamples()` and `assessNormalization()`. See the
+  cards `methodInfo("pqn")`, `methodInfo("mdfc")`, and `methodInfo("totalSum")`.
+
+### OPLS-DA
+
+Orthogonal partial least squares discriminant analysis: a supervised model of
+two groups that separates the variation correlated with the comparison
+(one predictive axis) from structured variation orthogonal to the classes.
+
+- *In MastroLab:* `fitOPLSDA()` (always cross-validated and tested by
+  permutation), `plotSPlot()`, `plotVIP()`.
+- *Reference:* Trygg and Wold (2002),
+  [doi:10.1002/cem.695](https://doi.org/10.1002/cem.695).
+
+### PCA
+
+Principal component analysis, an unsupervised model.
+
+- *In MastroLab:* `fitPCA()` fits it (by SVD, or by NIPALS when values are
+  missing), `plotScores()` draws the samples on its components and
+  `plotScree()` the explained variance of each component.
+
+### Permutation test
+
+The whole cross-validated procedure, scaling included, refitted for each
+permutation of the class labels, and compared with the observed model:
+MastroLab stores no PLS-DA or OPLS-DA model without one.
+
+- *In MastroLab:* `fitPLSDA()` and `fitOPLSDA()` (`nPerm`),
+  `plotPermutation()`.
+- *Reference:* Szymanska et al. (2012),
+  [doi:10.1007/s11306-011-0330-3](https://doi.org/10.1007/s11306-011-0330-3).
+
+### PLS-DA
+
+Partial least squares discriminant analysis: a supervised model of two or
+more study groups, which MastroLab always cross-validates and tests by
+permutation.
+
+- *In MastroLab:* `fitPLSDA()`, `plotScores()`, `plotVIP()`,
+  `plotPermutation()`.
+
+### Pooled QC
+
+A sample of type `"pooledQC"`: MastroLab measures the technical precision
+of each feature on the pooled-QC replicates, and the drift corrections are
+fitted through the pooled-QC injections.
+
+- *In MastroLab:* `qcMetrics()`, `assessDrift()`, and `assessBatch()`. Drift
+  and batch corrections use `correctDrift()` and `correctBatch()`.
+- *Reference:* Broadhurst et al. (2018),
+  [doi:10.1007/s11306-018-1367-3](https://doi.org/10.1007/s11306-018-1367-3).
+
+### Provenance
+
+The append-only history of every import, processing, filtering and analysis
+step recorded on the object, each with its function, method, input and
+output layers, package version, seed and warnings.
+
+- *In MastroLab:* `provenance()`; `methodsText()` writes the Methods from it.
+
+### RSD
+
+The relative standard deviation of a feature across the pooled QCs, in
+percent: its technical precision.
+
+- *In MastroLab:* `qcMetrics()` (column `qcRSD`; flagged above
+  `maxRSD = 30`), `plotRSD()`.
+- *Reference:* Broadhurst et al. (2018),
+  [doi:10.1007/s11306-018-1367-3](https://doi.org/10.1007/s11306-018-1367-3).
+
+### Scaling (Pareto, unit variance)
+
+Centering and scaling each feature across samples, before multivariate
+modeling.
+
+- Pareto scaling divides by the square root of the standard deviation.
+- Unit-variance scaling (autoscaling, `"auto"`) divides by the standard
+  deviation, a z-score.
+- *In MastroLab:* `scaleFeatures()`, `assessScaling()` (diagnostic only; names
+  no method), and the scaling inside `fitPCA()` and `fitPLSDA()`.
+- *Reference:* van den Berg et al. (2006),
+  [doi:10.1186/1471-2164-7-142](https://doi.org/10.1186/1471-2164-7-142).
+
+### Symmetry factor
+
+For each sample (per ion mode when multiple modes are present), the ratio of
+kernel-density area above against below its modal log2 ratio to the reference,
+before normalization. Outside the expected symmetric band (at least `0.80` to
+`1.25`, widened automatically for smaller feature counts and wide feature
+spread), the sample is asymmetric, and a scale-based normalization assumes that
+most features do not change, which such a sample may not meet. Do not switch
+normalization methods on a symmetry warning alone; inspect `plotSymmetry()`,
+`plotDisagreement()`, and `assessRobustness()`.
+
+- *In MastroLab:* `normalizeSamples()` computes it for every sample and
+  warns about non-blank samples outside the expected symmetric band;
+  `assessNormalization()` and `plotSymmetry()` use the study samples.
+- *Reference:* Low et al. (2024),
+  [doi:10.1021/acsmeasuresciau.4c00047](https://doi.org/10.1021/acsmeasuresciau.4c00047).
+
+### Transformation (log, glog)
+
+Changing the scale of the intensities to stabilize their variance and reduce
+skew.
+
+- **log**: a base-2 (by default) or base-10 logarithm with offset 0 when every
+  finite value on the fitting set is positive, or a per-ion-mode offset only
+  when non-positive values occur, learned from the data.
+- **glog**: the generalized logarithm `log2(x + sqrt(x^2 + lambda))`, with
+  `lambda` fitted on the pooled QCs when there are at least 3, otherwise on
+  the study samples. Parsons et al. (2007),
+  [doi:10.1186/1471-2105-8-234](https://doi.org/10.1186/1471-2105-8-234).
+- *In MastroLab:* `transformValues()` (`"log"` is the default the tutorials
+  use).
+  `assessTransformation()` shows its decile-SD diagnostic only and names no
+  method (`suggested()` returns `NA`).
+
+### VIP
+
+Variable importance in projection, of the features of a PLS-DA or OPLS-DA
+model: VIP = 1 is the usual rule of thumb, and when the model failed its
+validation a VIP above 1 is algebraic, not biological.
+
+- *In MastroLab:* `fitPLSDA()` and `fitOPLSDA()` (which also store, for each
+  feature, the share of cross-validation folds in which its VIP exceeds 1),
+  `plotVIP()`.
+
+## Where next
+
+- Learn metabolomics: [Introduction to metabolomics](intro-to-metabolomics.html)
+  and [Choosing the right strategy for your samples](sample-strategies.html).
+  For the full sequence, see
+  [How metabolomics analysis works, step by step](analysis-roadmap.html).
+- [Getting started](getting-started.html): many of these words in one
+  analysis.
+- [Validated multivariate models](validated-multivariate-models.html):
+  PCA, PLS-DA, OPLS-DA, cross-validation, permutation tests and VIP.
+- [How MastroLab works](how-mastrolab-works.html): layers, internal
+  standards and provenance.
+- [Method reference](method-reference.html): every method card.
+
+## Session info
+
+```{r session-info}
+sessionInfo()
+```

@@ -1,0 +1,214 @@
+---
+title: "Preparing your data"
+output: BiocStyle::html_document
+vignette: >
+  %\VignetteIndexEntry{Preparing your data}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+    collapse = TRUE,
+    comment = "#>"
+)
+```
+
+## What you will learn
+
+How your experimental design before LC-MS, GC-MS, or NMR acquisition determines
+which quality-control, drift-correction, and normalization methods are
+scientifically valid, and how to analyze datasets that lack pooled QCs or
+internal standards.
+
+## Sample roles and metadata
+
+MastroLab does not guess sample roles or run order from sample names or column
+positions. Instead, it validates optional columns whenever you provide them:
+
+- `colData(x)$sampleType`: sample role. Main roles are `"study"`, `"pooledQC"`,
+  `"dilutionQC"`, and `"reference"`. Blank roles are `"processBlank"` and
+  `"solventBlank"`.
+- `colData(x)$injectionOrder`: positive numbers giving run sequence.
+- `colData(x)$batch`: analytical batch identifier.
+- `colData(x)$osmolality` (or `specificGravity`, `proteinContent`,
+  `cellCount`, `sampleWeight`, `totalLipid`): measured sample normalization
+  factors.
+- `rowData(x)$ionMode`: `"positive"` or `"negative"` (sample-level factors and
+  internal-standard corrections are computed separately per mode).
+- `rowData(x)$lipidClass`: lipid class labels for class-matched standards.
+
+## Simulating full vs. minimal study designs
+
+`simulateMetabolomics()` generates realistic multi-batch runs with known truth
+for benchmarking and pipeline planning:
+
+```{r full-design}
+library(MastroLab)
+
+fullStudy <- simulateMetabolomics(
+    nFeatures = 40,
+    nSamplesPerGroup = 6,
+    nBatches = 2,
+    nInternalStandards = 4,
+    seed = 101
+)
+fullStudy
+head(SummarizedExperiment::colData(fullStudy), 5)
+```
+
+Public or historical studies without pooled QCs or internal standards are
+supported too: omit them, and MastroLab keeps every method that does not
+depend on QCs or standards available:
+
+```{r minimal-design}
+studyOnly <- exampleData(includeQCs = FALSE, includeIS = FALSE)
+studyOnly
+```
+
+## Checking design balance and method readiness with `checkData()`
+
+Before running preprocessing, call `checkData()` to inspect sample-role counts,
+pooled-QC frequency, and ion-mode internal-standard coverage. It also checks
+`batch x group` confounding (`$design`) and `injectionOrder x group` run-order
+balance (`$runOrder`). For within-batch study-sample run-order association,
+`$studyDrift` gives a descriptive per-batch summary requiring at least 8 active
+study samples per batch, with no drift verdict and no named correction:
+
+```{r check-data}
+fullChecked <- checkData(fullStudy, group = "group", verbose = FALSE)
+results(fullChecked, "dataCheck")$design$note
+results(fullChecked, "dataCheck")$recommendations
+
+minimalChecked <- checkData(studyOnly, group = "group", verbose = FALSE)
+results(minimalChecked, "dataCheck")$recommendations
+```
+
+## Methods with and without pooled QC samples
+
+```{r qc-tiers-table}
+allMethods <- listMethods()
+tiers <- c("none", "optional", "qcOrStudy", "required")
+qcCounts <- as.data.frame.matrix(
+    table(allMethods$step, factor(allMethods$qcRequirement, levels = tiers))
+)
+qcCounts$worksWithoutQC <- qcCounts$none + qcCounts$optional + qcCounts$qcOrStudy
+qcCounts$total <- rowSums(qcCounts[, tiers])
+knitr::kable(qcCounts)
+```
+
+Across all six pretreatment stages,
+`r sum(allMethods$qcRequirement != "required")` of `r nrow(allMethods)`
+registered processing methods work without pooled QC samples. Of these,
+`r sum(allMethods$qcRequirement == "none")` require no pooled QCs (though
+methods fitted on all active samples still include pooled QCs when present),
+and `r sum(allMethods$qcRequirement == "optional")` use them optionally.
+Another `r sum(allMethods$qcRequirement == "qcOrStudy")` accept explicit
+`fitOn = "study"` when QCs are absent, while
+`r sum(allMethods$qcRequirement == "required")` require pooled QCs.
+
+Outside the six pretreatment stages, workflow and assessment verbs work as
+follows without pooled QCs:
+
+- Quality control (`qcMetrics()`, `filterFeatures()`, `filterSamples()`):
+  study-sample detection rates, blank filtering, dilution linearity,
+  internal-standard stability, and sample-level outlier checks all run;
+  only pooled-QC RSD and D-ratio require QC-role samples.
+- Step assessment (`assess*()`), inference, and modeling:
+  - `assessNormalization()` (with a measured factor or symmetry and
+    disagreement diagnostics), `assessTransformation()`, `assessImputation()`,
+    and `assessScaling()` run without pooled QCs.
+  - Univariate tests (`testContrast()`, `testANOVA()`, `testDetection()`) and
+    `assessRobustness()` run without pooled QCs.
+  - Multivariate models (`fitPCA()`, `fitPLSDA()`, `fitOPLSDA()`) run without
+    pooled QCs.
+  - Without QCs, `assessDrift()` and `assessBatch()` withhold held-out QC
+    ranking (`ranked = FALSE`, `suggested() = NA`). `assessDrift()` attaches
+    the descriptive per-batch summary of within-batch study-sample run-order
+    association (`$diagnostics$studyDrift`), giving no drift verdict and naming
+    no correction.
+- Physical substitute QCs (`qcSamples`): if your run lacked study pooled QCs
+  but included repeated injections of one physical material spread across the
+  sequence, pass those column names to `qcSamples`. Examples include commercial
+  pooled plasma, certified reference material, a long-term reference, or one
+  study aliquot injected repeatedly (Broadhurst et al., 2018; Kirwan et al.,
+  2022). MastroLab then validates their batch coverage and makes QC-role
+  methods available.
+
+### Why MastroLab does not fabricate synthetic "virtual QC" sample rows
+
+In metabolomics papers and software, "virtual QC" or "pseudo-QC" is used for
+four distinct things:
+
+1. Physical substitute QCs (commercial plasma, NIST SRM, or repeated injections
+   of one study aliquot): repeated injections of one material (Broadhurst et
+   al., 2018; Kirwan et al., 2022), supported via `qcSamples`.
+2. Synthetic QC rows built by averaging different study samples or
+   interpolating across them in a sliding window. MastroLab refuses to fabricate fake QC rows because a pooled
+   QC measures technical variation of one invariant material. Averaging
+   different biological samples mixes biological variation into the technical
+   estimate, hides the randomization assumption, and corrupts the precision
+   metrics of Broadhurst and mQACC (RSD and D-ratio).
+3. A mathematical median reference spectrum for dilution normalization
+   (Dieterle et al., 2006), built into `normalizeSamples(x, method = "pqn")`
+   (and `"mdfc"`) without pretending to be a QC injection.
+4. Direct study-sample linear drift or batch modeling when pooled QCs are
+   absent. This is supported via
+   `correctDrift(x, method = "linear", fitOn = "study")` and
+   `correctBatch(x, method = "batchRatio", fitOn = "study")`. When the
+   fitting samples include study samples of two or more groups, `"linear"`
+   refuses a severely confounded run order, computes and reports expected
+   group-difference loss from the run order, and warns when expected loss
+   exceeds 10%. Non-linear curve
+   drift methods (`"tGAM"`, `"loess"`, splines, and random forests) refuse to
+   fit on study samples spanning two or more groups because a curve removes
+   biological differences that follow the run order.
+
+### Inspecting run-order balance and study-sample run-order association without QCs
+
+On a QC-free dataset with `colData(x)$injectionOrder`, `checkData()` reports
+`injectionOrder x group` balance in `$runOrder` and a label-free descriptive
+summary of within-batch study-sample run-order association. That summary
+(`$studyDrift`) uses a within-batch nested F-test of orthogonal polynomials on
+Blom rank-normal scores against within-batch ranked `injectionOrder` (BH FDR <
+0.05), requiring at least 8 active study samples per batch. `$studyDrift` gives no
+drift verdict and names no correction: an association with run order is drift
+only if the order was randomized with respect to the groups, and this check
+cannot establish that.
+
+```{r check-study-drift}
+results(minimalChecked, "dataCheck")$runOrder[c(
+    "checked", "pooledRankR2", "pooledPValue", "confounded", "imbalanced",
+    "note"
+)]
+results(minimalChecked, "dataCheck")$studyDrift[c(
+    "checked", "status", "nTested", "nAssociated", "fractionAssociated",
+    "medianDriftR2", "note"
+)]
+results(minimalChecked, "dataCheck")$studyDrift$batchSummary
+```
+
+## References
+
+- Broadhurst D, Goodacre R, Reinke SN, Kuligowski J, Wilson ID, Lewis MR,
+  Dunn WB (2018). Guidelines and considerations for the use of system
+  suitability and quality control samples in mass spectrometry assays applied
+  in untargeted clinical metabolomic studies. *Metabolomics* 14(6):72.
+  [doi:10.1007/s11306-018-1367-3](https://doi.org/10.1007/s11306-018-1367-3)
+- Dieterle F, Ross A, Schlotterbeck G, Senn H (2006). Probabilistic quotient
+  normalization as robust method to account for dilution of complex biological
+  mixtures. Application in 1H NMR metabonomics. *Analytical Chemistry*
+  78(13):4281–4290.
+  [doi:10.1021/ac051632c](https://doi.org/10.1021/ac051632c)
+- Kirwan JA, Gika H, Beger RD, Bearden D, Dunn WB, Goodacre R, Theodoridis G,
+  Witting M, Yu L-R, Wilson ID, the metabolomics Quality Assurance and Quality
+  Control Consortium (mQACC) (2022). Quality assurance and quality control
+  reporting in untargeted metabolic phenotyping: mQACC recommendations for
+  analytical quality management. *Metabolomics* 18(9):70.
+  [doi:10.1007/s11306-022-01926-3](https://doi.org/10.1007/s11306-022-01926-3)
+
+## Session info
+
+```{r session-info}
+sessionInfo()
+```

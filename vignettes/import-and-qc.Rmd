@@ -1,0 +1,313 @@
+---
+title: "Import and quality control"
+output: BiocStyle::html_document
+vignette: >
+  %\VignetteIndexEntry{Import and quality control}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+    collapse = TRUE,
+    comment = "#>"
+)
+```
+
+## What you will learn
+
+How to import metabolomics feature tables from `xcms` (`SummarizedExperiment`),
+MS-DIAL, MZmine 3/4, and MetaboAnalyst CSV files, as well as custom tables via
+`readTable()`, while recording any upstream normalization or scale
+transformation so steps are not applied twice. It also shows how to combine
+positive and negative ion modes, compute Broadhurst/mQACC QC metrics, inspect
+missingness, and filter features or samples non-destructively.
+
+## Importing from xcms (`SummarizedExperiment`)
+
+`xcms::quantify()` returns a `SummarizedExperiment`. Pass it to `asMastro()`,
+declaring its value scale:
+
+```{r import-se}
+library(MastroLab)
+
+se <- SummarizedExperiment::SummarizedExperiment(
+    assays = list(raw = matrix(
+        c(15000, 22000, 14800, 23100),
+        nrow = 2,
+        dimnames = list(c("FT1", "FT2"), c("S1", "S2"))
+    ))
+)
+mastroFromSE <- asMastro(se, scale = "linear", ionMode = "positive")
+layers(mastroFromSE)
+```
+
+## Importing from MZmine 3 / 4 and MS-DIAL
+
+`readMzmine()` reads MZmine peak-area CSV tables (`datafile:<sample>:area` or
+`<sample> Peak area`). `readMsdial()` reads the MS-DIAL 5 alignment result export and finds the sample
+columns only from the file's own sample-information rows above the column names.
+Those rows are `Class`, `File type`, `Injection order`, and `Batch ID`. The
+per-class `Average` and `Stdev` columns they mark are left out, and a file
+without these rows stops the import rather than guessing which columns are
+samples. The sample information is kept in `msdial*` columns of
+`colData()`; it is not turned into sample roles, batches or run order for you:
+
+```{r import-mzmine-msdial}
+mzFile <- tempfile(fileext = ".csv")
+mzDf <- data.frame(
+    id = c(1L, 2L),
+    mz = c(180.0634, 256.2402),
+    rt = c(1.4, 8.2),
+    `datafile:S1.mzML:area` = c(14200, 53000),
+    `datafile:S2.mzML:area` = c(15100, 51200),
+    check.names = FALSE
+)
+utils::write.csv(mzDf, mzFile, row.names = FALSE)
+xMz <- readMzmine(mzFile, ionMode = "positive", verbose = FALSE)
+xMz
+
+msdFile <- tempfile(fileext = ".txt")
+writeLines(c(
+    "\t\t\tClass\tcontrol\tcontrol\tNA\tNA",
+    "\t\t\tFile type\tSample\tSample\tNA\tNA",
+    "\t\t\tInjection order\t1\t2\tNA\tNA",
+    "\t\t\tBatch ID\t1\t1\tAverage\tStdev",
+    paste(
+        "Alignment ID", "Average Rt(min)", "Average Mz", "Metabolite name",
+        "S1", "S2", "control", "control",
+        sep = "\t"
+    ),
+    "10\t2.1\t148.0604\tGlutamate\t25000\t27400\t26200\t1697",
+    "11\t6.4\t312.2105\tUnknown\t81000\t79000\t80000\t1414"
+), msdFile)
+xMsd <- readMsdial(
+    msdFile, steps = "normalized", ionMode = "positive", verbose = FALSE
+)
+layers(xMsd)
+SummarizedExperiment::colData(xMsd)
+```
+
+## Round-trip MetaboAnalyst CSV import and export
+
+`exportMetaboanalyst()` writes a one-factor MetaboAnalyst CSV, and
+`readMetaboanalyst()` reads both samples-in-columns and samples-in-rows files.
+The file has one label row, so pooled QCs, blanks and dilution QCs are only
+labels in it. `readMetaboanalyst()` does not guess a role from a label, so
+name each role's label in `roleLabels` (labels not named there are study
+groups):
+
+```{r metaboanalyst-io}
+ex <- exampleData()
+csvFile <- tempfile(fileext = ".csv")
+exportMetaboanalyst(ex, csvFile, samples = "all", verbose = FALSE)
+
+reimported <- readMetaboanalyst(
+    csvFile,
+    roleLabels = c(
+        QC = "pooledQC", processBlank = "processBlank",
+        dilutionQC = "dilutionQC"
+    ),
+    verbose = FALSE
+)
+reimported
+```
+
+Every object keeps, for each value, what it was at import: measured, not
+detected, below or above a limit, or missing. Processing and imputation do not change this record, and `valueStatus()` returns
+it, one label per feature and sample. Of the `r length(valueStatus(reimported))` values read back here,
+`r sum(valueStatus(reimported) == "measured")` were measured and
+`r sum(valueStatus(reimported) == "missing")` were missing:
+
+```{r value-status}
+table(valueStatus(reimported))
+```
+
+## Reading a ready table with `readTable()`
+
+A service laboratory or an instrument's software often delivers results as a
+ready table: a CSV, TSV or Excel file with one row per metabolite, one row per
+sample, or one row per value. `readTable()` reads it from a description of its layout that you give and
+guesses nothing, so every column is declared. Non-numeric text in a value cell,
+such as `n.d.` or `<LOD`, stops the import until `tokens` says what it means.
+The invented file below has one row per metabolite, sample IDs and group labels
+in two header rows, several labels for unmeasured values, and decimal commas:
+
+```{r read-table}
+tokFile <- system.file(
+    "extdata", "T1_nondetect_tokens.csv", package = "MastroLab"
+)
+fromTable <- readTable(
+    tokFile, samplesIn = "columns", steps = character(),
+    headerRows = 2, sampleIdRow = 1, sampleInfoRows = c(group = 2),
+    featureId = 1, values = 2:9, qcLabel = "QC",
+    tokens = c(
+        "N/A" = "missing", "---" = "missing", "TAG" = "missing",
+        "-1" = "missing", "#N/A" = "notDetected", "ND" = "notDetected",
+        "n.d." = "notDetected", "No Peak" = "notDetected",
+        "N/F" = "notDetected", "<LOD" = "belowLOD", "< LOD" = "belowLOD",
+        "<LLOQ" = "belowLOQ", "BLQ" = "belowLOQ", ">ULOQ" = "aboveLOQ"
+    ),
+    missingAs = "zero", decimal = ",", verbose = FALSE
+)
+table(valueStatus(fromTable))
+```
+
+The article
+[From your spreadsheet to MastroLab](https://moutazhelal.github.io/MastroLab/articles/from-a-spreadsheet.html)
+shows the other layouts, Excel sheets with several tables, and merged headings.
+
+## Combining positive and negative ion modes
+
+LC-MS studies routinely measure the same biological samples in both positive and
+negative ionization modes. Use `combineIonModes()` rather than base `rbind()`
+so MastroLab keeps `rowData(x)$ionMode`, internal standards in `altExp()`,
+layer states, and provenance synchronized:
+
+- Polarity-switching runs (one injection schedule, shared `injectionOrder`,
+  `batch`, and `sampleType`): combine the raw imports. Drift models, batch
+  models, transformations with per-mode parameters (`log`, `glog`, `vsn`,
+  `clr`, `alr`), and sample-level normalizers run separately per ion mode
+  (`perIonMode = TRUE`), except `measuredFactor` and normalization `eigenMS`
+  (`perIonMode = FALSE` in `methodInfo()`).
+- Separate positive and negative runs (independent acquisition queues or
+  batch/drift profiles): assess and correct signal drift first, then run QC
+  filtering, batch correction, normalization, and transformation on each mode
+  independently. Combine their finished layers for joint univariate testing
+  (one FDR adjustment) or multivariate modeling.
+
+```{r combine-ion-modes}
+exNoIS <- exampleData(includeIS = FALSE)
+rd <- SummarizedExperiment::rowData(exNoIS)
+posRaw <- exNoIS[rd$ionMode == "positive", ]
+negRaw <- exNoIS[rd$ionMode == "negative", ]
+
+## Polarity-switching: combine raw layers directly
+combinedRaw <- combineIonModes(posRaw, negRaw, verbose = FALSE)
+table(SummarizedExperiment::rowData(combinedRaw)$ionMode)
+
+## Separate runs: pretreat each mode independently, then combine the final layer
+posDone <- transformValues(
+    normalizeSamples(posRaw, method = "pqn", verbose = FALSE),
+    method = "log", base = 2, verbose = FALSE
+)
+negDone <- transformValues(
+    normalizeSamples(negRaw, method = "pqn", verbose = FALSE),
+    method = "log", base = 2, verbose = FALSE
+)
+combinedDone <- combineIonModes(
+    posDone, negDone, layer = "transformed", verbose = FALSE
+)
+layers(combinedDone)
+```
+
+## Quality-control metrics and flag inspection
+
+In a study with pooled QCs and injection order, assess and correct within-batch
+signal drift before judging features, so `qcMetrics()` evaluates precision on
+the `"driftCorrected"` layer rather than flagging drifted features prematurely.
+On `exampleData()`, `assessDrift()` suggests `"none"`; when `assessDrift()`
+returns `NA` on your own study, the workflow applies `"loess"` as a stated
+default (not tested on those data), and you should still read
+`results(ex, "assessDrift")$summary` and inspect `plotRunOrder(ex)`.
+
+`qcMetrics()` computes the Broadhurst/mQACC technical precision, dispersion
+ratio (`100 * SD_QC / SD_study`), detection, blank-contribution, dilution
+linearity, internal-standard stability, and sample outlier metrics on a linear,
+unimputed layer without deleting any features or samples. When multiple batches
+are present, `qcFlagReason` states whether a `qcRSD` flag fails within a batch
+or only across batches (batch offset). Passing `group = "group"` to
+`qcMetrics()` also evaluates per-group detection (`minGroupDetection`), so any
+subsequent `filterFeatures()` call marks the filtered object as label-informed
+(`usesLabels = TRUE`; omit `group` in `qcMetrics()` when you want strictly
+label-free feature filtering):
+
+```{r qc-metrics}
+ex <- assessDrift(
+    ex, candidates = c("none", "linear", "loess"),
+    seed = 42L, verbose = FALSE
+)
+driftMethod <- suggested(ex, "assessDrift")
+if (is.na(driftMethod)) driftMethod <- "loess"
+ex <- correctDrift(ex, method = driftMethod, verbose = FALSE)
+ex <- qcMetrics(ex, from = "driftCorrected", group = "group", verbose = FALSE)
+head(flagged(ex, "features"), 10)
+flagged(ex, "samples")
+results(ex, "qcMetrics")$internalStandards
+```
+
+## Missingness mechanism diagnostics and QC figures
+
+`diagnoseMissingness()` quantifies how missingness relates to abundance (LOD
+censoring), batch, injection order, and group. Each QC figure has its own
+function, which draws the stored results: `plotRSD()` the spread of the pooled
+QCs, `plotRunOrder()` each injection's median signal in run order, and
+`plotMissingness()` how often each feature is missing:
+
+```{r qc-diagnostics-plots, fig.alt = c("Pooled-QC relative standard deviation distribution across features with the QC filtering cutoff marked.", "Median signal intensity across injections in run order, colored by sample type, one panel per batch.", "Feature missing-value rates plotted against mean abundance, with the diagnosed mechanism in the subtitle.")}
+ex <- diagnoseMissingness(ex, group = "group", verbose = FALSE)
+results(ex, "missingness")$pattern
+
+plotRSD(ex)
+plotRunOrder(ex)
+plotMissingness(ex)
+```
+
+The other QC figures work the same way. Here we keep each one as an object
+instead of printing it; print any of them to see the figure, and use
+`plotData()` to see the numbers behind it:
+
+```{r qc-more-plots}
+pDRatio <- plotDRatio(ex)            # QC spread against study spread
+pRLA <- plotRLA(ex)                  # relative log abundance of each sample
+pIS <- plotInternalStandards(ex)     # internal standards in run order
+pFeatOrder <- plotFeatureOrder(ex, feature = rownames(ex)[1L]) # feature in run order
+pReadiness <- plotReadiness(ex)      # methods the metadata make available
+pLineage <- plotLineage(ex)          # QC RSD and study RLA of each layer
+pFlags <- plotFlags(ex)              # what each QC rule flags
+plotData(pFlags)
+```
+
+## Non-destructive filtering
+
+`filterFeatures()` and `filterSamples()` mark entries as excluded while keeping
+all raw values intact (because `qcMetrics()` ran with `group = "group"` above,
+`filterFeatures()` records `exFiltered` as label-informed with
+`usesLabels = TRUE`). You can override exclusions with `keep` and a recorded
+reason, or reverse them with `includeFeatures()` and `includeSamples()`. Use
+`dropExcluded()` only when you want a physically smaller object, and call
+`reportQC()` to assemble or render an mQACC HTML report:
+
+```{r filtering-and-report}
+flaggedIds <- flagged(ex, "features")$featureId
+keepChoice <- stats::setNames("reference analyte", flaggedIds[1L])
+
+exFiltered <- filterFeatures(
+    ex,
+    keep = keepChoice,
+    verbose = FALSE
+)
+exFiltered <- filterSamples(
+    exFiltered,
+    excludeBlanks = TRUE,
+    verbose = FALSE
+)
+exFiltered
+
+restored <- includeFeatures(
+    exFiltered, features = flaggedIds[2L], verbose = FALSE
+)
+restored <- includeSamples(restored, samples = "BLK01", verbose = FALSE)
+
+compact <- dropExcluded(exFiltered, verbose = FALSE)
+dim(compact)
+
+qcRep <- reportQC(exFiltered, group = "group", verbose = FALSE)
+qcRep$featureSummary
+```
+
+## Session info
+
+```{r session-info}
+sessionInfo()
+```

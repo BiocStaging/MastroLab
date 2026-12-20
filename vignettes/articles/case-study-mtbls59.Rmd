@@ -1,0 +1,312 @@
+---
+title: "Case study B: Spiked-apple ground-truth biomarker recovery on MTBLS59"
+output: BiocStyle::html_document
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+    collapse = TRUE,
+    comment = "#>"
+)
+```
+
+## Overview
+
+In real untargeted metabolomics cohorts, true biological positives are unknown,
+making it hard to verify whether preprocessing choices or multiverse consensus
+filters (Steegen et al., 2016) narrow the call list without losing known spiked
+compounds.
+MTBLS59 (Franceschi et al., 2012; doi:10.1002/cem.1420) solves this problem
+experimentally. It contains 40 apple-extract LC-MS injections (1,632
+positive-mode features) in four groups of 10: control extracts, and three
+groups spiked with nine authentic chemical standards in three different
+combinations of levels. In `group3`, four compounds are at the highest level
+(about doubling the natural concentration), two at 0.4, and three at 0.2 of the
+natural concentration. Two of those four compounds, trans-resveratrol and
+cyanidin-3-galactoside, do not occur naturally and are added at one level in
+every spiked group (BioMark's `SpikedApple` help page, `pos.markers`). The
+features matching the spiked standards are annotated in `found.in.standards`.
+
+Because MastroLab is licensed under MIT and the archived `BioMark` package is
+GPL (>= 2), MastroLab does not bundle `BioMark`'s data. Instead,
+when rendering this website article, R downloads
+`BioMark_0.4.5.tar.gz` from the CRAN archive into `tempdir()` and
+extracts `SpikePos` on the fly.
+
+## 1. Download `SpikePos` (`MTBLS59`) from the CRAN archive
+
+```{r fetch-mtbls59-helper, include = FALSE}
+loadSpikePos <- function() {
+    url <- Sys.getenv(
+        "MASTROLAB_MTBLS59_URL",
+        unset = paste0(
+            "https://cran.r-project.org/src/contrib/Archive/BioMark/",
+            "BioMark_0.4.5.tar.gz"
+        )
+    )
+    expectedSha256 <- paste0(
+        "754c5d7696155264c7639035a57ea0e7",
+        "1b1d01fd184b45e3fa6a78af9638ccc5"
+    )
+    requireOnline <- nzchar(Sys.getenv("MASTROLAB_PUBLISH_SITE"))
+    tf <- file.path(tempdir(), "BioMark_0.4.5.tar.gz")
+    if (!file.exists(tf)) {
+        ok <- tryCatch({
+            utils::download.file(url, tf, mode = "wb", quiet = TRUE)
+            TRUE
+        }, error = function(e) FALSE, warning = function(w) FALSE)
+        if (!ok || !file.exists(tf)) {
+            if (requireOnline) {
+                stop(
+                    "Failed to download BioMark_0.4.5.tar.gz from ", url,
+                    " while MASTROLAB_PUBLISH_SITE is set.",
+                    call. = FALSE
+                )
+            }
+            return(NULL)
+        }
+    }
+    actualSha256 <- unname(tools::sha256sum(tf))
+    if (!identical(actualSha256, expectedSha256)) {
+        unlink(tf)
+        msg <- sprintf(
+            "SHA-256 mismatch for BioMark_0.4.5.tar.gz: got %s, expected %s.",
+            actualSha256, expectedSha256
+        )
+        if (requireOnline) {
+            stop(msg, call. = FALSE)
+        }
+        warning(msg, call. = FALSE)
+        return(NULL)
+    }
+    exDir <- file.path(tempdir(), "mastro_mtbls59_unpack")
+    utils::untar(tf, files = "BioMark/data/SpikePos.RData", exdir = exDir)
+    env <- new.env(parent = emptyenv())
+    load(file.path(exDir, "BioMark/data/SpikePos.RData"), envir = env)
+    env$SpikePos
+}
+```
+
+```{r fetch-mtbls59, eval = FALSE}
+library(MastroLab)
+
+url <- paste0(
+    "https://cran.r-project.org/src/contrib/Archive/BioMark/",
+    "BioMark_0.4.5.tar.gz"
+)
+tf <- file.path(tempdir(), "BioMark_0.4.5.tar.gz")
+utils::download.file(url, tf, mode = "wb", quiet = TRUE)
+exDir <- file.path(tempdir(), "mastro_mtbls59_unpack")
+utils::untar(tf, files = "BioMark/data/SpikePos.RData", exdir = exDir)
+env <- new.env(parent = emptyenv())
+load(file.path(exDir, "BioMark/data/SpikePos.RData"), envir = env)
+spikePos <- env$SpikePos
+```
+
+```{r load-mtbls59, echo = FALSE}
+library(MastroLab)
+
+spikePos <- loadSpikePos()
+hasData <- !is.null(spikePos)
+if (!hasData) {
+    message(
+        "MTBLS59 data unavailable (download failed or checksum mismatch); ",
+        "skipping the MTBLS59 chunks."
+    )
+}
+```
+
+## 2. Construct study-only `MastroExperiment`
+
+`SpikePos` has 40 study injections (10 per group) and no pooled QCs or
+internal standards, exercising MastroLab's study-only support. Exact
+zeros (170 entries) represent peaks below detection
+and are converted to `NA` prior to log-scale modeling:
+
+```{r build-mtbls59}
+if (hasData) {
+    mat <- t(as.matrix(spikePos$data))
+    mat[mat == 0] <- NA_real_
+    if (is.null(rownames(mat))) {
+        rownames(mat) <- sprintf("F%04d", seq_len(nrow(mat)))
+    }
+    if (is.null(colnames(mat))) {
+        colnames(mat) <- sprintf("S%02d", seq_len(ncol(mat)))
+    }
+
+    sMeta <- data.frame(
+        sampleType = "study",
+        group = as.character(spikePos$classes),
+        row.names = colnames(mat),
+        stringsAsFactors = FALSE
+    )
+    fMeta <- data.frame(
+        mz = spikePos$annotation$mz,
+        rt = spikePos$annotation$rt,
+        pcgroup = spikePos$annotation$pcgroup,
+        isSpiked = spikePos$annotation$found.in.standards > 0,
+        row.names = rownames(mat),
+        stringsAsFactors = FALSE
+    )
+
+    mt59 <- MastroExperiment(
+        mat,
+        colData = sMeta,
+        rowData = fMeta,
+        ionMode = "positive"
+    )
+    mt59 <- checkData(mt59, verbose = FALSE)
+    cat(sprintf(
+        "MTBLS59: %d features (%d known spiked features) x %d study samples\n",
+        nrow(mt59), sum(fMeta$isSpiked), ncol(mt59)
+    ))
+}
+```
+
+## 3. Spiked-standard recovery: single pipelines vs multiverse consensus
+
+We evaluate the contrast `group3` vs `control` across 6 study-only pipelines:
+
+- Normalization: `totalSum`, `pqn`, or `mdfc`.
+- Transformation: `log` or `glog`.
+
+Among the 1,632 positive-mode features, 22 directly match the nine spiked
+standards (`found.in.standards > 0`). Absence from that direct-match list does
+not establish that a feature is a false discovery (unlisted calls can include
+unannotated adducts, fragments, or isotopes of the spiked standards). We
+therefore report, for each individual pipeline and for `assessRobustness()`
+consensus (`propSig >= 0.90` and `janusFlag == FALSE`), total calls, calls that
+match a spiked standard, calls not on the direct-match list, and the share of
+the 22 directly matching features recovered:
+
+```{r evaluate-ground-truth}
+summarizeDirectMatches <- function(sigLogical, directMatch) {
+    sig <- !is.na(sigLogical) & sigLogical
+    matched <- sum(sig & directMatch)
+    outside <- sum(sig & !directMatch)
+    c(
+        calls = matched + outside,
+        matchedStandards = matched,
+        outsideDirectMatch = outside,
+        shareRecovered = matched / sum(directMatch)
+    )
+}
+
+if (hasData) {
+    mt59 <- suppressWarnings(assessRobustness(
+        mt59,
+        normalization = c("totalSum", "pqn", "mdfc"),
+        transformation = c("log", "glog"),
+        group = "group",
+        contrast = c("group3", "control"),
+        name = "robGroup3",
+        verbose = FALSE
+    ))
+    rob3 <- results(mt59, "robGroup3")
+    directMatch <- SummarizedExperiment::rowData(mt59)$isSpiked
+
+    qMat <- rob3$matrices$adjPValue
+    perPipe <- lapply(colnames(qMat), function(pid) {
+        summarizeDirectMatches(qMat[, pid] < 0.05, directMatch)
+    })
+    benchDf <- as.data.frame(do.call(rbind, perPipe))
+    benchDf$strategy <- paste0(
+        colnames(qMat), " (", rob3$pipelineTable$label, ")"
+    )
+
+    consSig <- rob3$featureSummary$classification == "robust"
+    consRow <- as.data.frame(t(summarizeDirectMatches(consSig, directMatch)))
+    consRow$strategy <- "MastroLab consensus (robust)"
+
+    benchDf <- rbind(benchDf, consRow)
+    benchDf <- benchDf[, c(
+        "strategy", "calls", "matchedStandards", "outsideDirectMatch",
+        "shareRecovered"
+    )]
+    knitr::kable(
+        benchDf,
+        digits = 3,
+        row.names = FALSE,
+        col.names = c(
+            "Strategy",
+            "Calls",
+            "Calls matching a spiked standard",
+            "Calls outside direct-match list",
+            "Share of 22 recovered"
+        ),
+        caption = paste(
+            "Direct-match spiked-standard recovery on MTBLS59",
+            "(group3 vs control; 22 directly matching features among",
+            "1,632 features)"
+        )
+    )
+}
+```
+
+```{r summarize-mtbls59, echo = FALSE, results = "asis"}
+if (hasData) {
+    cat(sprintf(
+        paste0(
+            "On these data, consensus makes %d calls (%d matching a spiked ",
+            "standard, %d outside the direct-match list; `K_eff = %.2f`). ",
+            "Because the six evaluated pipelines rank the features almost ",
+            "identically here, consensus closely matches the individual PQN ",
+            "and MDFC pipelines, and roughly half of the 22 direct matches ",
+            "(mainly the low-level spikes) are not recovered by any strategy. ",
+            "For a cohort where defensible pipelines disagree and ",
+            "consensus materially improves on a single pipeline, see ",
+            "`vignette(\"statistics-that-hold-up\", package = \"MastroLab\")`.\n"
+        ),
+        consRow$calls,
+        consRow$matchedStandards,
+        consRow$outsideDirectMatch,
+        rob3$kEffective
+    ))
+}
+```
+
+## 4. Visualizing consensus vs pipeline-fragile calls
+
+```{r plot-mtbls59, fig.width = 7.0, fig.height = 5.8, fig.alt = "Robustness volcano plot for MTBLS59 group3 versus control distinguishing consensus robust calls from pipeline-fragile features."}
+if (hasData) {
+    plotRobustnessVolcano(mt59, "robGroup3")
+}
+```
+
+```{r plot-top-spiked, fig.width = 7.0, fig.height = 4.8, fig.alt = "Per-group abundance plots for the top four MTBLS59 features by partial-conjunction p-value across control and the three spiked groups."}
+if (hasData) {
+    mt59Log <- normalizeSamples(mt59, method = "mdfc", verbose = FALSE)
+    mt59Log <- transformValues(mt59Log, method = "log", verbose = FALSE)
+    pSpiked <- plotFeature(
+        mt59Log,
+        result = "robGroup3",
+        topN = 4L,
+        group = "group",
+        spec = figureSpec("metabolomics", columns = "double")
+    )
+    pSpiked
+}
+```
+
+## 5. Provenance-backed Methods text
+
+```{r methods-mtbls59}
+if (hasData) {
+    methodsText(mt59)
+}
+```
+
+## References
+
+- Franceschi P, Masuero D, Vrhovsek U, Mattivi F, Wehrens R (2012) A benchmark
+  spike-in data set for biomarker identification in metabolomics. *J Chemom*
+  26:16–24. `doi:10.1002/cem.1420`
+- Steegen S, Tuerlinckx F, Gelman A, Vanpaemel W (2016) Increasing transparency
+  through a multiverse analysis. *Perspect Psychol Sci* 11:702–712.
+  `doi:10.1177/1745691616658637`
+
+## Session info
+
+```{r session-info}
+sessionInfo()
+```

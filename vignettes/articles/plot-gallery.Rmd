@@ -1,0 +1,521 @@
+---
+title: "Visual plot gallery (all 39 figures)"
+output: BiocStyle::html_document
+description: >
+  Every MastroLab plot function rendered on `exampleData()` (`plotDetection()`
+  on a bundled two-group detection table) at single-column (89 mm) and
+  double-column (183 mm) journal dimensions, grouped by workflow stage with
+  direct links to help pages.
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+    collapse = TRUE,
+    comment = "#>",
+    echo = FALSE,
+    message = FALSE,
+    warning = FALSE
+)
+```
+
+Every MastroLab plot function follows one grammar (`?figureOptions`), draws
+stored results or stored layers without running a statistical test, and
+supports all six styles (`"mastro"`, `"ring"`, `"bold"`, `"modern"`,
+`"journal"`, `"prism"`).
+Click any card heading below to open its full reference page, or see
+[Figures and reporting](figures-and-reporting.html) for styling, palettes,
+and journal-sized export.
+
+<details>
+<summary>How the example objects were built</summary>
+
+On `exampleData()`, `assessDrift()` suggests `"none"`. On your own study, when
+`suggested()` returns `NA`, the block below applies `"loess"` as a stated
+default (not tested on those data), and you should still read
+`results(ex, "assessDrift")$summary` and inspect `plotRunOrder(ex)`.
+
+```{r build-example, echo = TRUE}
+suppressPackageStartupMessages(library(MastroLab))
+
+ex <- exampleData()
+ex <- assessDrift(
+    ex, candidates = c("none", "linear", "loess"),
+    nBoot = 60L, seed = 42L, verbose = FALSE
+)
+driftMethod <- suggested(ex, "assessDrift")
+if (is.na(driftMethod)) driftMethod <- "loess"
+ex <- correctDrift(ex, method = driftMethod, verbose = FALSE)
+ex <- qcMetrics(ex, from = "driftCorrected", verbose = FALSE)
+ex <- diagnoseMissingness(ex, verbose = FALSE)
+ex <- checkData(ex, group = "group", verbose = FALSE)
+ex <- filterFeatures(ex, verbose = FALSE)
+
+## Assessments (normalization, transformation)
+ex <- suppressWarnings(assessNormalization(
+    ex, candidates = c("none", "pqn", "median"),
+    nBoot = 40L, seed = 42L, verbose = FALSE
+))
+ex <- suppressWarnings(assessTransformation(
+    ex, candidates = c("none", "log", "sqrt"),
+    nBoot = 40L, seed = 42L, verbose = FALSE
+))
+
+## Pretreatment pipeline on measured values + univariate contrast
+pipe <- mastroPipeline(
+    normalizeSamples = list(method = "pqn", reference = "pooledQC"),
+    transformValues = "log"
+)
+ex <- suppressWarnings(pretreat(ex, pipe, verbose = FALSE))
+ex <- testContrast(
+    ex, group = "group", contrast = c("treated", "control"), verbose = FALSE
+)
+exCmp <- testContrast(
+    ex, group = "group", contrast = c("treated", "control"),
+    method = "welch", name = "treated_vs_control_welch", verbose = FALSE
+)
+
+## Multivariate models (PCA on measured values; OPLS-DA on an imputed layer)
+ex <- fitPCA(ex, verbose = FALSE)
+exMod <- imputeMissing(ex, method = "halfMin", verbose = FALSE)
+exMod <- suppressWarnings(fitOPLSDA(
+    exMod, group = "group", contrast = c("treated", "control"),
+    nFolds = 4L, nRepeats = 2L, nPerm = 25L, seed = 42L, verbose = FALSE
+))
+
+## Detection-rate comparison on the bundled two-group detection table
+detFile <- system.file(
+    "extdata", "D1_detection_two_groups.csv", package = "MastroLab"
+)
+exDet <- readTable(
+    detFile, samplesIn = "columns", steps = character(), headerRows = 2,
+    sampleIdRow = 1, sampleInfoRows = c(group = 2), featureId = 1,
+    values = 2:13, tokens = c(ND = "notDetected", "<LOQ" = "belowLOQ")
+)
+exDet <- testDetection(
+    exDet, group = "group", contrast = c("treated", "control"),
+    verbose = FALSE
+)
+
+## Cross-pipeline robustness (6 fast commensurate pipelines)
+ex <- suppressWarnings(assessRobustness(
+    ex,
+    group = "group",
+    contrast = c("treated", "control"),
+    from = "raw",
+    drift = c("none", "linear", "loess"),
+    normalization = c("pqn", "median"),
+    transformation = "log",
+    imputation = "halfMin",
+    verbose = FALSE
+))
+```
+
+</details>
+
+```{r gallery-helpers, include = FALSE}
+figDir <- knitr::opts_chunk$get("fig.path")
+if (is.null(figDir) || !nzchar(figDir)) {
+    figDir <- "plot-gallery_files/figure-html/"
+}
+dir.create(figDir, recursive = TRUE, showWarnings = FALSE)
+
+escHtml <- function(s) {
+    s <- gsub("&", "&amp;", s, fixed = TRUE)
+    s <- gsub("<", "&lt;", s, fixed = TRUE)
+    s <- gsub(">", "&gt;", s, fixed = TRUE)
+    gsub("\"", "&quot;", s, fixed = TRUE)
+}
+
+spSingle <- figureSpec("nature", columns = "single", dpi = 150)
+spDouble <- figureSpec("nature", columns = "double", dpi = 150)
+
+renderGallery <- function(items) {
+    cards <- vapply(items, function(item) {
+        fn <- item$fn
+        fSingle <- paste0(fn, "-1col.png")
+        fDouble <- paste0(fn, "-2col.png")
+        pSingle <- item$plotFn(spSingle)
+        pDouble <- item$plotFn(spDouble)
+        suppressWarnings(saveFigure(
+            pSingle, file.path(figDir, fSingle), spec = spSingle, verbose = FALSE
+        ))
+        suppressWarnings(saveFigure(
+            pDouble, file.path(figDir, fDouble), spec = spDouble, verbose = FALSE
+        ))
+        srcSingle <- paste0(figDir, fSingle)
+        srcDouble <- paste0(figDir, fDouble)
+        sprintf(
+            paste0(
+                "<article class=\"ml-gallery-card\">",
+                "<a class=\"ml-gallery-thumb\" href=\"../reference/%s.html\">",
+                "<img src=\"%s\" alt=\"%s (1-column, 89 mm)\" loading=\"lazy\" />",
+                "</a>",
+                "<div class=\"ml-gallery-meta\">",
+                "<div class=\"ml-gallery-head\">",
+                "<a class=\"ml-gallery-fn\" href=\"../reference/%s.html\">%s()</a>",
+                "<span class=\"ml-gallery-arrow\" aria-hidden=\"true\">&rarr;</span>",
+                "</div>",
+                "<p class=\"ml-gallery-desc\">%s</p>",
+                "<code class=\"ml-gallery-call\">%s</code>",
+                "<details><summary>2-column journal size (183 mm)</summary>",
+                "<img src=\"%s\" alt=\"%s (2-column, 183 mm)\" loading=\"lazy\" ",
+                "style=\"width:100%%;margin-top:0.4rem;\" />",
+                "</details>",
+                "</div>",
+                "</article>"
+            ),
+            escHtml(fn), escHtml(srcSingle), escHtml(item$alt),
+            escHtml(fn), escHtml(fn), escHtml(item$desc), escHtml(item$call),
+            escHtml(srcDouble), escHtml(item$alt)
+        )
+    }, character(1L))
+    cat("```{=html}\n<div class=\"ml-gallery-grid\">\n")
+    cat(paste(cards, collapse = "\n"))
+    cat("\n</div>\n```\n")
+}
+```
+
+<div class="ml-gallery-jumps" aria-label="Jump to plot category">
+  <a href="#quality-control-plots">Quality control (11)</a>
+  <a href="#assessment-plots">Assessment (7)</a>
+  <a href="#comparison-plots">Comparison (8)</a>
+  <a href="#model-plots">Models (8)</a>
+  <a href="#robustness-plots">Robustness (5)</a>
+</div>
+
+## Quality-control plots {#quality-control-plots}
+
+Diagnostic views of technical repeatability, injection-order drift, internal
+standard stability, missingness structure, the methods available at each step,
+and assay lineage. Each card displays the 1-column (89 mm) journal render
+upfront with an expandable 2-column (183 mm) journal render below it.
+
+```{r gallery-qc, results = "asis"}
+qcItems <- list(
+    list(
+        fn = "plotRSD",
+        plotFn = function(sp) plotRSD(ex, spec = sp),
+        desc = "Cumulative distribution of feature pooled-QC RSD values against the mQACC threshold.",
+        call = "plotRSD(ex)",
+        alt = "Empirical cumulative distribution curve of pooled-QC RSD values with mQACC threshold rule from plotRSD"
+    ),
+    list(
+        fn = "plotDRatio",
+        plotFn = function(sp) plotDRatio(ex, spec = sp),
+        desc = "Cumulative distribution of feature dispersion ratios (technical vs biological spread).",
+        call = "plotDRatio(ex)",
+        alt = "Empirical cumulative distribution curve of Broadhurst dispersion ratio values from plotDRatio"
+    ),
+    list(
+        fn = "plotRunOrder",
+        plotFn = function(sp) plotRunOrder(ex, spec = sp),
+        desc = "Median log2 intensity of each sample against injection order, one panel per batch.",
+        call = "plotRunOrder(ex)",
+        alt = "Injection run-order signal trajectory across pooled QCs and study samples"
+    ),
+    list(
+        fn = "plotFeatureOrder",
+        plotFn = function(sp) plotFeatureOrder(ex, feature = "M0013", spec = sp),
+        desc = "Single-feature intensity against injection order (single \"Before correction\" panel here under correctDrift(method = \"none\"); adds an \"After correction\" panel with held-out QC RSD when a drift-corrected layer or after object is supplied).",
+        call = 'plotFeatureOrder(ex, feature = "M0013")',
+        alt = "Before-correction injection-order intensity trajectory for metabolite M0013 across batches"
+    ),
+    list(
+        fn = "plotRLA",
+        plotFn = function(sp) plotRLA(ex, spec = sp),
+        desc = "Relative Log Abundance (RLA) profiles highlighting sample-wide scale shifts.",
+        call = "plotRLA(ex)",
+        alt = "Relative Log Abundance distribution by sample across batches"
+    ),
+    list(
+        fn = "plotInternalStandards",
+        plotFn = function(sp) plotInternalStandards(ex, spec = sp),
+        desc = "Stability of internal standards stored in altExp(x, \"internal_standards\").",
+        call = "plotInternalStandards(ex)",
+        alt = "Internal standard signal stability across injection order"
+    ),
+    list(
+        fn = "plotMissingness",
+        plotFn = function(sp) plotMissingness(ex, spec = sp),
+        desc = "Missing rate of each feature against its mean observed log2 intensity; gaps concentrated at low abundance suggest values below the detection limit.",
+        call = "plotMissingness(ex)",
+        alt = "Missing rate of each feature against its mean observed intensity"
+    ),
+    list(
+        fn = "plotQCScores",
+        plotFn = function(sp) plotQCScores(ex, spec = sp),
+        desc = "Scores of the stored PCA colored by sample role, to check whether pooled QCs cluster tightly relative to the study samples (blanks appear only with fitPCA(samples = \"all\")).",
+        call = "plotQCScores(ex)",
+        alt = "PCA scores showing pooled QC tightness relative to study samples"
+    ),
+    list(
+        fn = "plotFlags",
+        plotFn = function(sp) plotFlags(ex, spec = sp),
+        desc = "Counts of features flagged by each Broadhurst / mQACC quality rule.",
+        call = "plotFlags(ex)",
+        alt = "Summary bar chart of feature QC flag counts from plotFlags"
+    ),
+    list(
+        fn = "plotReadiness",
+        plotFn = function(sp) plotReadiness(ex, spec = sp),
+        desc = "How many registered methods can run on your object at each processing step.",
+        call = "plotReadiness(ex)",
+        alt = "Counts of runnable registered methods per processing stage from plotReadiness"
+    ),
+    list(
+        fn = "plotLineage",
+        plotFn = function(sp) plotLineage(ex, spec = sp),
+        desc = "Pooled-QC precision across each stored assay layer along the processing lineage.",
+        call = "plotLineage(ex)",
+        alt = "Pooled-QC precision comparison across raw and processed assay layers from plotLineage"
+    )
+)
+renderGallery(qcItems)
+```
+
+## Assessment plots {#assessment-plots}
+
+Label-free comparisons of candidate drift, batch, normalization,
+transformation, scaling, and imputation methods. Three assessments can rank
+candidates and name a method when their prerequisites hold (`assessDrift()`
+with at least 5 held-out pooled QCs, `assessNormalization()` when a
+`measuredFactor` is supplied, and `assessImputation()` when no significant
+detection-limit censoring is detected); otherwise they and the remaining
+assessments show diagnostics only.
+
+```{r gallery-assessment, results = "asis"}
+assessItems <- list(
+    list(
+        fn = "plotAssessmentSummary",
+        plotFn = function(sp) plotAssessmentSummary(ex, result = "assessDrift", spec = sp),
+        desc = "Primary criterion of each candidate method, one point per candidate, colored by selection status.",
+        call = 'plotAssessmentSummary(ex, result = "assessDrift")',
+        alt = "Primary criterion comparison across candidate drift methods"
+    ),
+    list(
+        fn = "plotAssessmentDifferences",
+        plotFn = function(sp) plotAssessmentDifferences(ex, result = "assessDrift", spec = sp),
+        desc = "Paired bootstrap differences against the best candidate and the 10% margin.",
+        call = 'plotAssessmentDifferences(ex, result = "assessDrift")',
+        alt = "Paired bootstrap difference intervals against the 10% margin"
+    ),
+    list(
+        fn = "plotAssessmentRLE",
+        plotFn = function(sp) plotAssessmentRLE(ex, result = "assessNormalization", spec = sp),
+        desc = "Relative log expression (RLE; per-sample log2 deviation from feature medians) across candidate normalization methods.",
+        call = 'plotAssessmentRLE(ex, result = "assessNormalization")',
+        alt = "Relative log expression (RLE) comparison across candidate normalizations"
+    ),
+    list(
+        fn = "plotAssessmentRSD",
+        plotFn = function(sp) plotAssessmentRSD(ex, result = "assessDrift", spec = sp),
+        desc = "Held-out pooled-QC RSD distribution under each candidate drift correction (\"none\" is the uncorrected curve).",
+        call = 'plotAssessmentRSD(ex, result = "assessDrift")',
+        alt = "Held-out QC RSD distributions across candidate drift corrections"
+    ),
+    list(
+        fn = "plotMeanSD",
+        plotFn = function(sp) plotMeanSD(ex, result = "assessTransformation", spec = sp),
+        desc = "Relative mean-variance trend across candidate transformations (log2, sqrt, none).",
+        call = 'plotMeanSD(ex, result = "assessTransformation")',
+        alt = "Mean-standard deviation trends across candidate transformations"
+    ),
+    list(
+        fn = "plotSymmetry",
+        plotFn = function(sp) plotSymmetry(ex, result = "assessNormalization", spec = sp),
+        desc = "Fold-change symmetry factor of each study sample before normalization.",
+        call = 'plotSymmetry(ex, result = "assessNormalization")',
+        alt = "Symmetry factor of each study sample before normalization checking balanced up and down changes"
+    ),
+    list(
+        fn = "plotDisagreement",
+        plotFn = function(sp) plotDisagreement(ex, result = "assessNormalization", spec = sp),
+        desc = "Disagreement between candidate normalization factors for each study sample.",
+        call = 'plotDisagreement(ex, result = "assessNormalization")',
+        alt = "Spread of normalization scaling factors across candidate methods for each study sample"
+    )
+)
+renderGallery(assessItems)
+```
+
+## Comparison plots {#comparison-plots}
+
+Univariate effect sizes, significance diagnostics, heatmaps, correlation
+matrices, overlap views, detection-rate comparisons, and individual metabolite
+distributions backed by `testContrast()`, `testANOVA()`, or `testDetection()`.
+
+```{r gallery-comparison, results = "asis"}
+compItems <- list(
+    list(
+        fn = "plotVolcano",
+        plotFn = function(sp) plotVolcano(ex, spec = sp),
+        desc = "Effect size vs unadjusted -log10 p-value with group-colored count pills.",
+        call = "plotVolcano(ex)",
+        alt = "Volcano plot with treated vs control fold change, unadjusted minus log10 p-value, and count pills"
+    ),
+    list(
+        fn = "plotEffects",
+        plotFn = function(sp) plotEffects(ex, spec = sp),
+        desc = "Ranked effect sizes and confidence intervals for top differential metabolites.",
+        call = "plotEffects(ex)",
+        alt = "Forest-style ranked effect-size plot with confidence intervals"
+    ),
+    list(
+        fn = "plotPValues",
+        plotFn = function(sp) plotPValues(ex, spec = sp),
+        desc = "Raw p-value histogram checking null calibration and anti-conservative bias.",
+        call = "plotPValues(ex)",
+        alt = "Raw p-value calibration histogram from plotPValues"
+    ),
+    list(
+        fn = "plotFeature",
+        plotFn = function(sp) plotFeature(ex, features = "M0013", group = "group", spec = sp),
+        desc = "Sample-level intensities and summary statistics for selected metabolites.",
+        call = 'plotFeature(ex, features = "M0013", group = "group")',
+        alt = "Single-feature distribution plot of metabolite M0013 across groups"
+    ),
+    list(
+        fn = "plotHeatmap",
+        plotFn = function(sp) plotHeatmap(ex, topN = 15L, spec = sp),
+        desc = "Clustered z-score feature-abundance heatmap with margin dendrograms and sample annotation bars.",
+        call = "plotHeatmap(ex, topN = 15L)",
+        alt = "Clustered feature-abundance heatmap of top 15 features with dendrograms and group annotations"
+    ),
+    list(
+        fn = "plotCorrelation",
+        plotFn = function(sp) plotCorrelation(ex, by = "samples", spec = sp),
+        desc = "Sample-by-sample or feature-by-feature Pearson/Spearman correlation heatmap ordered by clustering.",
+        call = 'plotCorrelation(ex, by = "samples")',
+        alt = "Clustered sample-by-sample Pearson correlation heatmap over the observed correlation range"
+    ),
+    list(
+        fn = "plotOverlap",
+        plotFn = function(sp) plotOverlap(exCmp, spec = sp),
+        desc = "Significant-feature overlap across two or more contrasts as a Venn diagram (2-3 sets) or UpSet plot (4+ sets).",
+        call = "plotOverlap(exCmp)",
+        alt = "Venn diagram showing shared and unique significant features across two contrasts"
+    ),
+    list(
+        fn = "plotDetection",
+        plotFn = function(sp) plotDetection(exDet, spec = sp),
+        desc = "Per-group detection-count grid highlighting features with differential detection between groups.",
+        call = "plotDetection(exDet)",
+        alt = "Detection-rate comparison grid from plotDetection showing per-group observed counts and features with differential detection"
+    )
+)
+renderGallery(compItems)
+```
+
+## Model plots {#model-plots}
+
+Unsupervised (`fitPCA()`) and cross-validated supervised (`fitPLSDA()`,
+`fitOPLSDA()`) ordination, ROC discrimination, loadings, variable importance,
+and permutation tests.
+
+```{r gallery-models, results = "asis"}
+modelItems <- list(
+    list(
+        fn = "plotScores",
+        plotFn = function(sp) plotScores(ex, samples = "study", spec = sp),
+        desc = "Principal component or latent-variable scores with direct on-plot group names.",
+        call = 'plotScores(ex, samples = "study")',
+        alt = "PCA scores plot with directly labeled control and treated groups"
+    ),
+    list(
+        fn = "plotCVScores",
+        plotFn = function(sp) plotCVScores(exMod, name = "OPLSDA", spec = sp),
+        desc = "Out-of-fold cross-validated scores, which show class separation without the optimism of the fitted scores.",
+        call = 'plotCVScores(exMod, name = "OPLSDA")',
+        alt = "Cross-validated OPLS-DA scores plot"
+    ),
+    list(
+        fn = "plotROC",
+        plotFn = function(sp) plotROC(exMod, name = "OPLSDA", spec = sp),
+        desc = "Empirical ROC curve with DeLong 95% confidence interval from out-of-fold CV predictions or individual features.",
+        call = 'plotROC(exMod, name = "OPLSDA")',
+        alt = "Out-of-fold cross-validated OPLS-DA ROC curve with DeLong 95 percent confidence interval"
+    ),
+    list(
+        fn = "plotSPlot",
+        plotFn = function(sp) plotSPlot(exMod, name = "OPLSDA", spec = sp),
+        desc = "OPLS-DA S-plot pairing covariance magnitude against reliability correlation.",
+        call = 'plotSPlot(exMod, name = "OPLSDA")',
+        alt = "OPLS-DA S-plot highlighting high-leverage reliable metabolites"
+    ),
+    list(
+        fn = "plotVIP",
+        plotFn = function(sp) plotVIP(exMod, name = "OPLSDA", spec = sp),
+        desc = "Variable Importance in Projection (VIP) scores of the top features of a PLS-DA or OPLS-DA model.",
+        call = 'plotVIP(exMod, name = "OPLSDA")',
+        alt = "Ranked VIP scores of the top features from the stored OPLS-DA model"
+    ),
+    list(
+        fn = "plotPermutation",
+        plotFn = function(sp) plotPermutation(exMod, name = "OPLSDA", spec = sp),
+        desc = "Label-permutation validation plotting cross-validated AUROC against label similarity.",
+        call = 'plotPermutation(exMod, name = "OPLSDA")',
+        alt = "Permutation validation plot showing cross-validated AUROC against label similarity"
+    ),
+    list(
+        fn = "plotLoadings",
+        plotFn = function(sp) plotLoadings(ex, name = "PCA", spec = sp),
+        desc = "Feature loadings driving separation along the leading ordination axes.",
+        call = 'plotLoadings(ex, name = "PCA")',
+        alt = "PCA loadings plot showing top contributing metabolites"
+    ),
+    list(
+        fn = "plotScree",
+        plotFn = function(sp) plotScree(ex, name = "PCA", spec = sp),
+        desc = "Variance explained per principal component as lollipops or rounded bars.",
+        call = 'plotScree(ex, name = "PCA")',
+        alt = "PCA scree plot of variance explained by each component"
+    )
+)
+renderGallery(modelItems)
+```
+
+## Robustness plots {#robustness-plots}
+
+Cross-pipeline multiverse summaries from `assessRobustness()` showing which
+metabolites hold across preprocessing choices and which stages drive variance.
+
+```{r gallery-robustness, results = "asis"}
+robItems <- list(
+    list(
+        fn = "plotSpecCurve",
+        plotFn = function(sp) plotSpecCurve(ex, feature = "M0013", spec = sp),
+        desc = "Specification curve tracking one metabolite's effect across every pipeline.",
+        call = 'plotSpecCurve(ex, feature = "M0013")',
+        alt = "Specification curve for metabolite M0013 across candidate pipelines"
+    ),
+    list(
+        fn = "plotRobustnessVolcano",
+        plotFn = function(sp) plotRobustnessVolcano(ex, spec = sp),
+        desc = "Median effect across pipelines against the partial-conjunction p-value, colored by consensus class, with each feature's effect range as a bar.",
+        call = "plotRobustnessVolcano(ex)",
+        alt = "Median effect across pipelines against the partial-conjunction p-value"
+    ),
+    list(
+        fn = "plotRobustnessHeatmap",
+        plotFn = function(sp) plotRobustnessHeatmap(ex, spec = sp),
+        desc = "Feature-by-pipeline significance matrix contrasting robust and fragile hits.",
+        call = "plotRobustnessHeatmap(ex)",
+        alt = "Heatmap of feature significance across candidate preprocessing pipelines"
+    ),
+    list(
+        fn = "plotPipelineOverlap",
+        plotFn = function(sp) plotPipelineOverlap(ex, spec = sp),
+        desc = "Pairwise Jaccard overlap of significant feature sets across all pipelines.",
+        call = "plotPipelineOverlap(ex)",
+        alt = "Jaccard overlap matrix across preprocessing pipelines"
+    ),
+    list(
+        fn = "plotStageVariance",
+        plotFn = function(sp) plotStageVariance(ex, spec = sp),
+        desc = "Variance attribution decomposing statistic sensitivity across processing stages.",
+        call = "plotStageVariance(ex)",
+        alt = "Stage variance attribution showing which processing step drives sensitivity"
+    )
+)
+renderGallery(robItems)
+```

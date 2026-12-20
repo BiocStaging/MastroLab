@@ -1,0 +1,218 @@
+---
+title: "`r params$reportTitle`"
+date: "`r params$reportData$generatedAt`"
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+    self_contained: true
+    mathjax: null
+params:
+  mastroObject: NULL
+  reportData: NULL
+  reportTitle: "MastroLab Quality Control Report"
+  batchCol: "batch"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+    echo = FALSE,
+    message = FALSE,
+    warning = FALSE,
+    fig.width = 7,
+    fig.height = 4.5
+)
+repData <- params$reportData
+xObj <- params$mastroObject
+```
+
+## 1. Study and acquisition summary (mQACC)
+
+- **MastroLab version:** `r repData$mastroVersion`
+- **Evaluated layer:** `` `r repData$layer` ``
+  (scale: `` `r repData$layerScale` ``,
+  steps: `` `r repData$layerSteps` ``)
+- **Platform:** `r ifelse(is.null(repData$overview$platform), "unspecified", repData$overview$platform)`
+- **Features:** `r repData$overview$totalFeatures` total
+  (`r repData$overview$activeFeatures` active,
+  `r repData$overview$excludedFeatures` excluded)
+- **Samples:** `r repData$overview$totalSamples` total
+  (`r repData$overview$activeSamples` active,
+  `r repData$overview$excludedSamples` excluded)
+- **Pooled-QC share of active injections:**
+  `r sprintf("%.1f%%", repData$roles$qcPercent)`
+
+```{r roleTable}
+roleDf <- data.frame(
+    sampleRole = names(repData$roles$counts),
+    activeCount = as.integer(repData$roles$counts),
+    stringsAsFactors = FALSE
+)
+knitr::kable(roleDf, caption = "Active injections by sample role")
+```
+
+## 2. Quality-control rules and flagged counts
+
+```{r featureRules}
+knitr::kable(
+    repData$featureSummary,
+    digits = 3,
+    caption = "Per-feature QC rules, thresholds, and flagged counts"
+)
+```
+
+```{r sampleRules}
+knitr::kable(
+    repData$sampleSummary,
+    digits = 4,
+    caption = "Per-sample QC rules, thresholds, and flagged counts"
+)
+```
+
+```{r flagsPlot}
+MastroLab::plotFlags(xObj)
+```
+
+## 3. Technical precision and dispersion
+
+```{r precisionPlots}
+if (repData$roles$counts[["pooledQC"]] >= 3L) {
+    print(MastroLab::plotRSD(xObj))
+    if (repData$roles$counts[["study"]] >= 3L) {
+        print(MastroLab::plotDRatio(xObj))
+    }
+}
+```
+
+```{r batchRSD, results='asis'}
+rsdName <- if (isTRUE(repData$robust)) "robust QC RSD" else "QC RSD"
+if (nrow(repData$batchRSD) > 0L) {
+    batchDf <- repData$batchRSD
+    colnames(batchDf) <- c(
+        "batch", "nQC", sprintf("median %s (%%)", rsdName),
+        sprintf("features <= %s%% (%%)", format(repData$thresholds$maxRSD))
+    )
+    print(knitr::kable(
+        batchDf, digits = 1, row.names = FALSE,
+        caption = "Pooled-QC RSD within each batch"
+    ))
+} else {
+    cat(
+        "Pooled-QC RSD within each batch is not shown: it needs a batch",
+        "column with at least 2 batches and at least 3 active pooled QCs.\n"
+    )
+}
+cat("\n\n")
+```
+
+```{r samplePlots, results='asis'}
+nStudyQC <- repData$roles$counts[["study"]] + repData$roles$counts[["pooledQC"]]
+if (isTRUE(repData$hasPCA)) {
+    print(MastroLab::plotQCScores(xObj))
+} else {
+    cat(
+        "No PCA overview: no PCA is stored on the object, and the report",
+        "draws stored results only. Fit one with `x <- fitPCA(x)` and",
+        "render the report again.\n\n"
+    )
+}
+if (nStudyQC >= 3L) {
+    print(MastroLab::plotRLA(xObj))
+}
+if (isTRUE(repData$roles$hasInjectionOrder)) {
+    print(MastroLab::plotRunOrder(xObj, batch = params$batchCol))
+}
+```
+
+## 4. Internal-standard stability
+
+```{r isSection, results='asis'}
+if (nrow(repData$internalStandards) > 0L) {
+    print(knitr::kable(
+        repData$internalStandards,
+        digits = 2, row.names = FALSE,
+        caption = "Internal-standard precision and run-order drift"
+    ))
+    cat("\n\n")
+    if (isTRUE(repData$roles$hasInjectionOrder)) {
+        print(MastroLab::plotInternalStandards(xObj))
+    }
+} else {
+    cat(
+        "No internal standards recorded in",
+        "`altExp(x, 'internal_standards')`.\n"
+    )
+}
+```
+
+## 5. Filters applied
+
+```{r filterCounts, results='asis'}
+if (nrow(repData$filters) > 0L) {
+    filterDf <- repData$filters
+    colnames(filterDf) <- c(
+        "provenance step", "filter", "newly excluded", "excluded in total"
+    )
+    print(knitr::kable(
+        filterDf, row.names = FALSE,
+        caption = "Features and samples excluded by each filter that ran"
+    ))
+} else {
+    cat(
+        "No filter has been run on this object: nothing is excluded.",
+        "Flags are raised by `qcMetrics()`; exclusions are made only by",
+        "`filterFeatures()` and `filterSamples()`.\n"
+    )
+}
+```
+
+## 6. Missingness profile
+
+- **Mechanism diagnosis:** `` `r repData$missingness$pattern$mechanism` ``
+- **Guidance:** `r repData$missingness$pattern$guidance`
+
+```{r missingnessPlot}
+MastroLab::plotMissingness(xObj)
+```
+
+## 7. Design balance and method readiness
+
+- **Design check:** `r repData$design$note`
+
+```{r recommendations, results='asis'}
+if (length(repData$recommendations) > 0L) {
+    for (recItem in repData$recommendations) {
+        cat("- ", recItem, "\n", sep = "")
+    }
+} else {
+    cat("All standard QC and design metadata are present.\n")
+}
+```
+
+### Methods the data allow, step by step
+
+For each processing step, every registered method is listed as available or
+not available on this dataset; the reason says what to add to make an
+unavailable method available.
+
+```{r methodAvailability, results='asis'}
+methodsDf <- repData$methodAvailability
+for (stepName in unique(methodsDf$step)) {
+    stepDf <- methodsDf[methodsDf$step == stepName, , drop = FALSE]
+    shownDf <- data.frame(
+        method = stepDf$id,
+        description = stepDf$label,
+        status = ifelse(stepDf$available, "available", "not available"),
+        reason = stepDf$reason,
+        stringsAsFactors = FALSE
+    )
+    print(knitr::kable(
+        shownDf, row.names = FALSE,
+        caption = sprintf(
+            "Methods for step: %s (%d of %d available)",
+            stepName, sum(stepDf$available), nrow(stepDf)
+        )
+    ))
+    cat("\n\n")
+}
+```

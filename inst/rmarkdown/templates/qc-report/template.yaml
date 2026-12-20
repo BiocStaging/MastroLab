@@ -1,0 +1,4 @@
+name: MastroLab QC Report
+description: >
+  Parameterized mQACC quality-control report for a MastroExperiment object.
+create_dir: false

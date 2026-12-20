@@ -1,0 +1,22 @@
+linters: linters_with_defaults(
+    line_length_linter(80L),
+    indentation_linter(indent = 4L),
+    object_name_linter(
+        styles = "camelCase",
+        regexes = c(
+            className = "^MastroExperiment$",
+            biocParam = "^BPPARAM$"
+        )
+    ),
+    cyclocomp_linter(complexity_limit = 15L),
+    T_and_F_symbol_linter(),
+    seq_linter()
+  )
+exclusions: list(
+    "vignettes",
+    "inst/scripts/make-readTable-fixtures.R" = list(indentation_linter = Inf),
+    "inst/scripts/make-template-workbook.R" = list(indentation_linter = Inf),
+    "tests/testthat/fixtures/make-readTemplate-fixtures.R" = list(
+        indentation_linter = Inf
+    )
+  )

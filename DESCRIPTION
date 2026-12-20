@@ -1,0 +1,173 @@
+Package: MastroLab
+Title: Quality Control, Processing and Statistics for Metabolomics
+Version: 0.99.0
+Authors@R: c(
+    person("Moutaz", "Helal", , "moutaz.helal@uni-wuerzburg.de",
+        role = c("aut", "cre"),
+        comment = c(ORCID = "0000-0002-9561-1669")),
+    person("German Cancer Aid (Deutsche Krebshilfe)",
+        role = "fnd",
+        comment = "Mildred-Scheel-Nachwuchszentrum (MSNZ) Würzburg: PD6, NG2"),
+    person("Bavarian State Ministry of Science and the Arts",
+        role = "fnd"),
+    person("Graduate School of Life Sciences (GSLS), University of Würzburg",
+        role = "fnd")
+    )
+Description: Evidence-backed pipeline assessment, quality control and
+    statistical analysis for untargeted and targeted metabolomics data.
+    Built on 'SingleCellExperiment' and 'SummarizedExperiment', 'MastroLab'
+    computes the Broadhurst et al. and mQACC quality-control metrics and compares
+    candidate methods for drift and batch correction, sample normalization,
+    transformation and missing-value imputation using held-out and
+    label-free diagnostic criteria with explicit refusals when assumptions
+    are unmet. It evaluates cross-pipeline sensitivity of statistical
+    findings across candidate or QC-screened pipelines and produces
+    journal-sized figures, provenance-backed methods text and
+    quality-control reports.
+License: MIT + file LICENSE
+URL: https://github.com/moutazhelal/MastroLab,
+    https://moutazhelal.github.io/MastroLab
+BugReports: https://github.com/moutazhelal/MastroLab/issues
+Depends:
+    R (>= 4.6.0),
+    SingleCellExperiment
+Imports:
+    BiocGenerics,
+    BiocParallel,
+    cli,
+    ggplot2 (>= 4.0.0),
+    grDevices,
+    grid,
+    limma,
+    MatrixGenerics,
+    MetaboCoreUtils,
+    methods,
+    mgcv,
+    MsCoreUtils,
+    S4Vectors,
+    stats,
+    SummarizedExperiment,
+    tools,
+    utils,
+    withr
+Suggests:
+    batchCorr,
+    BiocStyle,
+    ggprism,
+    ggrepel,
+    impute,
+    imputeLCMD,
+    knitr,
+    missForest,
+    mrbin,
+    notame,
+    patchwork,
+    pcaMethods,
+    pmp,
+    png,
+    ProteoMM,
+    qsmooth,
+    randomForest,
+    readxl,
+    rlang,
+    rmarkdown,
+    ropls,
+    Rtsne,
+    ruv,
+    statTarget,
+    sva,
+    systemfonts,
+    testthat (>= 3.0.0),
+    TIGERr,
+    uwot,
+    vsn,
+    zCompositions
+VignetteBuilder: knitr
+biocViews: Software, Metabolomics, MassSpectrometry, QualityControl,
+    Normalization, BatchEffect, Preprocessing, StatisticalMethod,
+    Visualization
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+Config/testthat/edition: 3
+Config/testthat/parallel: true
+Config/roxygen2/version: 8.1.1
+Collate: 
+    'messages.R'
+    'MastroExperiment.R'
+    'MastroLab-package.R'
+    'registry.R'
+    'provenance.R'
+    'layers.R'
+    'convert.R'
+    'asMastro.R'
+    'samples.R'
+    'resolveLayer.R'
+    'preflight.R'
+    'applyStep.R'
+    'results.R'
+    'normalizeSamples.R'
+    'transformValues.R'
+    'scaleFeatures.R'
+    'imputeMissing.R'
+    'correctDrift.R'
+    'correctBatch.R'
+    'pipeline.R'
+    'pretreat.R'
+    'selectionRule.R'
+    'criteria.R'
+    'assessStep.R'
+    'assessPipelines.R'
+    'testContrast.R'
+    'fitPCA.R'
+    'fitPLSDA.R'
+    'fitOPLSDA.R'
+    'testANOVA.R'
+    'assessRobustness.R'
+    'qcMetrics.R'
+    'exclusions.R'
+    'filterFeatures.R'
+    'filterSamples.R'
+    'diagnoseMissingness.R'
+    'checkData.R'
+    'citations.R'
+    'combineIonModes.R'
+    'embedUMAP.R'
+    'embedTSNE.R'
+    'simulateMetabolomics.R'
+    'exampleData.R'
+    'readMetaboanalyst.R'
+    'exportMetaboanalyst.R'
+    'figureSpec.R'
+    'figureFit.R'
+    'figureForms.R'
+    'figureLabels.R'
+    'figureOptions.R'
+    'figureHelpers.R'
+    'saveFigure.R'
+    'methodsText.R'
+    'plotAssessment.R'
+    'plotContrast.R'
+    'plotHeatmap.R'
+    'plotCorrelation.R'
+    'testDetection.R'
+    'plotDetection.R'
+    'plotFeatureOrder.R'
+    'plotModel.R'
+    'plotOverlap.R'
+    'plotQC.R'
+    'plotROC.R'
+    'plotRobustness.R'
+    'readMzmine.R'
+    'readMsdial.R'
+    'readTableGrid.R'
+    'readTableLocate.R'
+    'readTableDeclare.R'
+    'readTableLayouts.R'
+    'readTable.R'
+    'readTableText.R'
+    'readTemplate.R'
+    'reportAssessment.R'
+    'reportQC.R'
+    'reportResults.R'
+    'valueStatus.R'
+    'valueCells.R'

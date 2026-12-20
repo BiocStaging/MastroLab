@@ -1,0 +1,244 @@
+url: https://moutazhelal.github.io/MastroLab/
+
+template:
+  bootstrap: 5
+  light-switch: true
+  opengraph:
+    image:
+      src: og-card.png
+      alt: "MastroLab share card: the Meridian M emblem, the package name and three counts (plot functions, registered methods, tutorials and guides)"
+  bslib:
+    primary: "#93389a"
+    secondary: "#12a08c"
+    info: "#12a08c"
+    warning: "#e26b1b"
+    danger: "#bd364c"
+    link-color: "#7f2c86"
+    link-hover-color: "#5f1e65"
+    border-radius: "0.85rem"
+    border-radius-sm: "0.55rem"
+    border-radius-lg: "1.1rem"
+    btn-border-radius: "9999px"
+    font_scale: 1.0
+  includes:
+    in_header: |
+      <meta name="color-scheme" content="light dark">
+      <meta name="twitter:card" content="summary_large_image">
+    before_title: |
+      <span class="ml-nav-emblem-wrap" aria-hidden="true">
+        <svg class="ml-nav-emblem" viewBox="0 0 200 200" width="30" height="30" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="100" cy="18" r="7.5" stroke="currentColor" stroke-width="5"/>
+          <path d="M 83 37 C 90 35 94 27 100 25 C 106 27 110 35 117 37" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/>
+          <circle cx="100" cy="108" r="73" stroke="currentColor" stroke-width="5.5"/>
+          <circle cx="100" cy="96" r="44" stroke="var(--ml-amber, #e26b1b)" stroke-width="3.6" opacity="0.9"/>
+          <path d="M 60 144 L 74 75 L 100 113 L 126 75 L 140 144" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="74" cy="75" r="12" fill="var(--ml-plum, #93389a)" stroke="var(--ml-nav-cut, #ffffff)" stroke-width="3.2"/>
+          <circle cx="126" cy="75" r="12" fill="var(--ml-teal, #12a08c)" stroke="var(--ml-nav-cut, #ffffff)" stroke-width="3.2"/>
+          <circle cx="100" cy="113" r="8" fill="var(--ml-nav-cut, #ffffff)" stroke="var(--ml-amber, #e26b1b)" stroke-width="3.8"/>
+          <circle cx="100" cy="113" r="3" fill="currentColor"/>
+        </svg>
+      </span>
+
+home:
+  title: "MastroLab: Evidence-Based Metabolomics in R"
+  description: >
+    Quality control, processing and statistics for metabolomics in R, with
+    method choice by evidence from the data.
+  sidebar: false
+
+navbar:
+  structure:
+    left: [intro, articles, gallery, reference, news]
+    right: [search, github, lightswitch]
+  components:
+    intro:
+      text: Get started
+      href: articles/getting-started.html
+    articles:
+      text: Articles
+      menu:
+        - text: Getting started
+          href: articles/getting-started.html
+        - text: From your spreadsheet to MastroLab
+          href: articles/from-a-spreadsheet.html
+        - text: Which shape is my table?
+          href: articles/which-table-shape.html
+        - text: Pipelines at a glance
+          href: articles/pipelines-at-a-glance.html
+        - text: Choosing methods with evidence
+          href: articles/choosing-methods-with-evidence.html
+        - text: Statistics that hold up
+          href: articles/statistics-that-hold-up.html
+        - text: Two groups without pooled QCs
+          href: articles/two-groups-without-qcs.html
+        - text: Method reference (68 methods)
+          href: articles/method-reference.html
+        - text: When MastroLab says no
+          href: articles/when-mastrolab-says-no.html
+        - text: -------
+        - text: All articles
+          href: articles/index.html
+    gallery:
+      text: Plot gallery
+      href: articles/plot-gallery.html
+
+authors:
+  footer:
+    roles: [aut, cre]
+
+footer:
+  structure:
+    left: [developed_by, built_with]
+    right: [license]
+  components:
+    license: "MIT license"
+
+search:
+  exclude:
+    - PULL_REQUEST_TEMPLATE.html
+
+reference:
+  - title: Package overview
+    contents:
+      - MastroLab-package
+  - title: Object, layers and provenance
+    contents:
+      - MastroExperiment-class
+      - has_concept("object")
+  - title: Method registry
+    contents:
+      - has_concept("registry")
+  - title: Import and export
+    contents:
+      - has_concept("import")
+  - title: Quality control and filtering
+    contents:
+      - has_concept("qc")
+      - -starts_with("plot")
+  - title: Processing and pipelines
+    contents:
+      - has_concept("processing")
+  - title: Method and pipeline assessment
+    contents:
+      - has_concept("assessment")
+      - -starts_with("plot")
+  - title: Univariate statistics
+    contents:
+      - has_concept("statistics")
+      - -starts_with("plot")
+  - title: Multivariate models and embeddings
+    contents:
+      - has_concept("models")
+      - -starts_with("plot")
+  - title: Cross-pipeline robustness
+    contents:
+      - has_concept("robustness")
+      - -starts_with("plot")
+  # The plot functions are listed by name under "Figures" and taken out of
+  # the groups above (-starts_with("plot")). A new plot function must be added
+  # to one of the subtitles below; pkgdown::check_pkgdown() fails until it is.
+  - title: Figures
+    desc: >
+      One function per plot. Every plot function takes the same options
+      (see figureOptions). The palettes, journal sizes, and six styles are
+      set in one place. The house styles are "mastro" (the default) and
+      "ring"; the plain styles are "bold", "modern", "journal" and "prism".
+  - subtitle: Quality-control plots
+    contents:
+      - plotRSD
+      - plotDRatio
+      - plotRunOrder
+      - plotFeatureOrder
+      - plotRLA
+      - plotInternalStandards
+      - plotMissingness
+      - plotQCScores
+      - plotFlags
+      - plotReadiness
+      - plotLineage
+  - subtitle: Assessment plots
+    contents:
+      - plotAssessmentSummary
+      - plotAssessmentDifferences
+      - plotAssessmentRLE
+      - plotAssessmentRSD
+      - plotMeanSD
+      - plotSymmetry
+      - plotDisagreement
+  - subtitle: Comparison plots
+    contents:
+      - plotVolcano
+      - plotEffects
+      - plotPValues
+      - plotFeature
+      - plotHeatmap
+      - plotCorrelation
+      - plotOverlap
+      - plotDetection
+  - subtitle: Model plots
+    contents:
+      - plotScores
+      - plotCVScores
+      - plotSPlot
+      - plotVIP
+      - plotPermutation
+      - plotROC
+      - plotLoadings
+      - plotScree
+  - subtitle: Robustness plots
+    contents:
+      - plotSpecCurve
+      - plotRobustnessVolcano
+      - plotRobustnessHeatmap
+      - plotPipelineOverlap
+      - plotStageVariance
+  - subtitle: Figure system (options, styles, palettes, export)
+    contents:
+      - has_concept("figures")
+      - -plotFeature
+  - title: Reporting and methods text
+    contents:
+      - has_concept("reporting")
+  - title: Example and simulated data
+    contents:
+      - has_concept("data")
+
+articles:
+  - title: Tutorials
+    navbar: ~
+    contents:
+      - getting-started
+      - how-mastrolab-works
+      - articles/pipelines-at-a-glance
+      - preparing-your-data
+      - import-and-qc
+      - choosing-methods-with-evidence
+      - articles/drift-and-batch-correction
+      - missing-values
+      - statistics-that-hold-up
+      - articles/validated-multivariate-models
+      - articles/figures-and-reporting
+      - method-reference
+  - title: Learn metabolomics
+    navbar: ~
+    contents:
+      - articles/intro-to-metabolomics
+      - articles/sample-strategies
+      - articles/analysis-roadmap
+  - title: Short guides
+    navbar: ~
+    contents:
+      - articles/which-table-shape
+      - articles/from-a-spreadsheet
+      - articles/two-groups-without-qcs
+      - articles/reading-your-results
+      - articles/a-figure-for-a-journal
+      - articles/your-methods-paragraph
+      - articles/when-mastrolab-says-no
+      - articles/glossary
+  - title: Visual gallery & case studies
+    navbar: ~
+    contents:
+      - articles/plot-gallery
+      - articles/case-study-mtbls79
+      - articles/case-study-mtbls59

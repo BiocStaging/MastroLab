@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" shape-rendering="geometricPrecision">
+  <style>
+    .bg { fill: #faf9f5; }
+    .ink { stroke: #14131a; }
+    .dot { fill: #14131a; }
+    .ring-cut { stroke: #faf9f5; }
+    .plum { fill: #93389a; }
+    .teal { fill: #12a08c; }
+    .amber { stroke: #e26b1b; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #121420; }
+      .ink { stroke: #f1eee7; }
+      .dot { fill: #f1eee7; }
+      .ring-cut { stroke: #121420; }
+      .plum { fill: #d177d9; }
+      .teal { fill: #2ad1b8; }
+      .amber { stroke: #f09552; }
+    }
+  </style>
+  <rect class="bg" width="64" height="64" rx="14"/>
+  <circle class="ink" cx="32" cy="8.5" r="3" fill="none" stroke-width="2.2"/>
+  <circle class="ink" cx="32" cy="35" r="22.5" fill="none" stroke-width="2.6"/>
+  <circle class="amber" cx="32" cy="31" r="13.5" fill="none" stroke-width="1.6" opacity="0.9"/>
+  <path class="ink" d="M 19 46 L 23.5 24.5 L 32 36.5 L 40.5 24.5 L 45 46"
+        fill="none" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle class="plum ring-cut" cx="23.5" cy="24.5" r="4.2" stroke-width="1.4"/>
+  <circle class="teal ring-cut" cx="40.5" cy="24.5" r="4.2" stroke-width="1.4"/>
+  <circle class="bg amber" cx="32" cy="36.5" r="2.9" stroke-width="1.6"/>
+  <circle class="dot" cx="32" cy="36.5" r="1.1"/>
+</svg>

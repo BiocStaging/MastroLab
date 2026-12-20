@@ -1,0 +1,686 @@
+---
+title: "Statistics that hold up: declared contrasts, covariates, and robustness"
+output: BiocStyle::html_document
+vignette: >
+  %\VignetteIndexEntry{Statistics that hold up: declared contrasts, covariates, and robustness}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+    collapse = TRUE,
+    comment = "#>"
+)
+```
+
+## What you will learn
+
+Univariate results in metabolomics can be wrong without a warning when the
+reference group is guessed from sample names, when features are scaled before
+fold changes are computed, when batch effects are subtracted beforehand while
+group labels are "protected", or when findings vanish under an equally valid
+preprocessing pipeline (Nygaard et al., 2016; Steegen et al., 2016; Law et al.,
+2020; Simonsohn et al., 2020). This tutorial shows how to:
+
+1. Lock an explicit preprocessing pipeline (`mastroPipeline()`, `pretreat()`)
+   before running statistical inference.
+2. Test declared two-group or multi-contrast comparisons with `testContrast()`:
+   - `method = "limma"`: empirical Bayes moderation with an intensity trend and
+     robustness to outlier variances
+   - `method = "welch"`: Welch *t*-tests for unequal variances
+   - `method = "wilcoxon"`: Wilcoxon rank-sum location shifts
+3. Adjust for batch and biological covariates in one joint linear model and run
+   multi-group omnibus inference with `testANOVA()`. Inspect the stored results
+   as a volcano plot with `plotVolcano()`, confidence intervals with
+   `plotEffects()`, and a *p*-value histogram with `plotPValues()`.
+4. Evaluate cross-pipeline multiverse robustness (`assessPipelines()` ->
+   `assessRobustness()` -> `plotSpecCurve()`, `plotRobustnessVolcano()` and
+   the other robustness plots) across candidate or drift-gated preprocessing
+   workflows to separate pipeline-robust calls from pipeline-sensitive hits and
+   Janus sign reversals.
+
+## Before you start
+
+- `colData(x)` must hold a grouping column (e.g. `group`) with at least two
+  active study groups (`>= 2` non-missing observations per compared group).
+- Normalize and log-transform intensities (`normalizeSamples()`,
+  `transformValues()`) before calling `testContrast()` or `testANOVA()`. When
+  `from = NULL`, MastroLab steps back past feature scaling; a scaled layer
+  named in `from` is refused because a difference of scaled values is in
+  feature-SD units, not a fold change.
+
+When `from = NULL`, `testContrast()` and `testANOVA()` also step back past
+`imputeMissing()` to the layer it read so group tests use measured values by
+default. Pass `from = "imputed"` to test the imputed layer instead, bearing in
+mind that filled cells are counted like measured observations and can yield
+small *p*-values on a wholly or mostly imputed arm (`testContrast()` records
+original measured counts per arm in `nMeasuredNumerator` /
+`nMeasuredDenominator` and warns when any tested feature has fewer than 2
+measured values in an arm); if a step
+other than scaling followed imputation, that later layer is kept and a message
+reports why.
+
+`testDetection(method = "twoPart")` reads measured values and the
+detection pattern by design. `scaleFeatures()`, `fitPCA()` and the multivariate models do not step back
+past imputation: they read the imputed values when imputation ran. `fitPLSDA()`
+and `fitOPLSDA()` need a complete or imputed layer; `fitPCA()` can fit a layer
+with missing values by NIPALS.
+
+Single
+imputation adds no information about the tested feature and counts filled cells
+like measured ones. In studies with a known truth, no single imputer was
+reliably better than testing measured values and several were worse
+(Di Guida et al., 2016; Karpievitch et al., 2012; O'Brien et al., 2018;
+Hughes et al., 2019; Li & Smyth, 2023). Testing measured values has limits.
+Under a detection limit, the estimated fold change of a true difference shrinks
+toward zero (Karpievitch et al., 2012; O'Brien et al., 2018; censored
+regression counter-case: Uh et al., 2008). Features absent in one group belong
+to `testDetection()`, features above
+about 70% missing should be filtered first with `filterFeatures()`, and a model
+of the detection limit is not in this package.
+
+Practice differs across
+software, and the field does not agree on this point. Test functions such as
+`limma` fit observed values, whereas documented workflows in metabolomics
+packages such as `notame` and `statTarget` impute first and then test the
+filled table; `from` leaves the choice to one argument. One case where filling in yields a
+valid test is a rank test under one common detection limit with a single
+constant fill below the smallest measured value. This does not hold when random
+missingness is mixed in or when detection limits differ between batches.
+
+## The pipeline
+
+```
+(with pooled QCs: assessDrift() -> correctDrift() -> qcMetrics(from = "driftCorrected") -> filterFeatures())
+qcMetrics() -> filterFeatures() -> assessPipelines()
+    -> pretreat() -> testContrast() / testANOVA()
+    -> plotVolcano() / plotEffects() / plotPValues()
+    -> assessRobustness() -> plotSpecCurve() / plotRobustnessVolcano()
+```
+
+## The data
+
+We simulate a two-batch untargeted LC-MS study (`simulateMetabolomics()`,
+`qcEvery = 3L` for five pooled QCs per batch) with known differential
+metabolites between `"treated"` and `"control"`, plus a three-group copy to
+demonstrate omnibus testing. With pooled QCs and injection order present, we
+assess and correct within-batch signal drift first, then compute QC metrics and
+filter features on `"driftCorrected"`. On this cohort `assessDrift()` suggests
+`"none"`; when `suggested()` returns `NA` on your own study, the workflow
+applies `"loess"` as a stated default (not tested on those data), and you
+should still read `results(x, "assessDrift")$summary` and inspect
+`plotRunOrder(x)`. Here `nBoot = 200L` is small to keep this page fast; an
+analysis uses the default (`10000L` for `assessDrift()`). Passing an explicit
+`maxRSD = 30` to `filterFeatures()` below applies only the 30% QC RSD cutoff
+(omitting the stored D-ratio, blank, and detection flags that default
+`filterFeatures(sim)` also applies).
+
+```{r data}
+library(MastroLab)
+
+sim <- simulateMetabolomics(
+    nFeatures = 120L,
+    nSamplesPerGroup = 12L,
+    nBatches = 2L,
+    qcEvery = 3L,
+    seed = 2026L
+)
+sim <- assessDrift(
+    sim, candidates = c("none", "linear", "loess"),
+    nBoot = 200L, seed = 2026L, verbose = FALSE
+)
+driftMethod <- suggested(sim, "assessDrift")
+if (is.na(driftMethod)) driftMethod <- "loess"
+sim <- correctDrift(sim, method = driftMethod, verbose = FALSE)
+sim <- qcMetrics(sim, from = "driftCorrected", verbose = FALSE)
+sim <- filterFeatures(sim, maxRSD = 30, verbose = FALSE)
+sim
+```
+
+## Step by step
+
+### 1. Preprocess without leaking group labels
+
+We apply PQN sample normalization and base-2 log transformation via a
+deterministically hashed `mastroPipeline` (`pretreat()`). We do *not* pass biological group labels to batch correction; instead, we
+adjust for `batch` inside `testContrast()`.
+
+```{r pretreat}
+pipe <- mastroPipeline(
+    normalizeSamples = "pqn",
+    transformValues = "log"
+)
+sim <- pretreat(sim, pipe, verbose = FALSE)
+pipelineOf(sim)
+```
+
+The two warnings are PQN's sampling-aware symmetry check (Low et al., 2024),
+one per ion mode because PQN computes its factors for each mode separately.
+Each warning names the non-blank study samples that fell outside the expected
+symmetric band (process blanks are excluded from the check) together with the
+expected log-SD for the active feature count in that mode. Do not switch
+normalizers on a symmetry warning alone: section 6 compares PQN with MDFC in
+`assessRobustness()` to check whether the findings depend on the choice.
+
+### 2. Declared contrasts with empirical Bayes moderation (`limma`)
+
+Every comparison in `testContrast()` requires an explicit
+`contrast = c(numerator, denominator)` pair matched case-sensitively against
+`colData(x)[[group]]`. Both the effect estimate (`log2FC`, named so because the
+layer is recorded as base-2 log) and the test `statistic` follow
+`numerator - denominator`.
+
+```{r limma_contrast}
+sim <- testContrast(
+    sim,
+    group = "group",
+    contrast = c("treated", "control"),
+    method = "limma",
+    covariates = "batch",
+    trend = TRUE,
+    robust = TRUE
+)
+
+resLimma <- results(sim, "treated_vs_control")
+head(resLimma[order(resLimma$pValue), ], 6)
+```
+
+Each stored result locks the upstream `mastroPipeline` SHA-256 digest and the
+tested feature/sample identifier hashes in its metadata and in `provenance(sim)`:
+
+```{r lock_inspect}
+S4Vectors::metadata(resLimma)$lock$pipelineHash
+tail(provenance(sim)[, c("verb", "method", "from", "output")], 3)
+```
+
+### 3. Sensitivity checks: Welch *t*-test and Wilcoxon Hodges–Lehmann shift
+
+To check sensitivity to parametric assumptions without per-feature pre-testing
+(Delacre et al., 2017; Li et al., 2022), run `"welch"` or `"wilcoxon"` into a
+named result slot. Rank tests report the Hodges–Lehmann location shift
+(`hlShift`) and its confidence interval rather than mislabeling a median
+difference as `log2FC`. A 95% interval is requested, but an exact Wilcoxon interval exists only at the
+levels the group sizes allow. `ciLevel` therefore stores the level each
+interval achieves (for example 97.1% for 4 vs 4, or `NA` when no interval below
+100% exists):
+
+```{r sensitivity}
+sim <- testContrast(
+    sim,
+    group = "group",
+    contrast = c("treated", "control"),
+    method = "welch",
+    name = "treated_vs_control_welch",
+    verbose = FALSE
+)
+sim <- testContrast(
+    sim,
+    group = "group",
+    contrast = c("treated", "control"),
+    method = "wilcoxon",
+    name = "treated_vs_control_wilcoxon",
+    verbose = FALSE
+)
+
+head(results(sim, "treated_vs_control_wilcoxon")[, c(
+    "hlShift", "ciLow", "ciHigh", "ciLevel", "statistic", "pValue",
+    "adjPValue"
+)], 4)
+```
+
+### 4. Multi-group omnibus testing (`testANOVA()`)
+
+When a study compares three or more conditions, `testANOVA()` evaluates an
+omnibus hypothesis per feature (`"limma"` moderated *F*, `"welch"` one-way *F*,
+or `"kruskal"`). The three `doseGroup` labels below are invented from the
+two-group cohort solely to illustrate the call, so no feature is expected to
+differ:
+
+```{r anova_demo}
+sim3 <- sim
+studyIdx <- which(SummarizedExperiment::colData(sim3)$sampleType == "study")
+SummarizedExperiment::colData(sim3)$doseGroup <- "QC"
+SummarizedExperiment::colData(sim3)$doseGroup[studyIdx] <- rep(
+    c("Vehicle", "LowDose", "HighDose"), length.out = length(studyIdx)
+)
+
+sim3 <- testANOVA(
+    sim3,
+    group = "doseGroup",
+    method = "limma",
+    covariates = "batch",
+    name = "doseOmnibus"
+)
+head(results(sim3, "doseOmnibus"), 5)
+```
+
+### 5. Diagnostic figures (`plotVolcano()`, `plotEffects()`, `plotPValues()`)
+
+The three figures of a contrast read the stored table and its metadata; they
+never recompute a test. `plotVolcano()` colors the features that pass both the
+false-discovery cutoff and a two-fold change (the dashed lines at -1 and 1) and
+names up to 10 of them. It counts them in the top corners: higher in
+`"treated"` in the treated group's color, lower in the control group's. Here
+most significant features change by less than two-fold, so they stay gray:
+
+```{r figures, fig.width = 5.2, fig.height = 5.4, fig.alt = "Volcano plot for treated versus control showing log2 fold change against minus log10 p-value, highlighting features passing both thresholds."}
+plotVolcano(sim, "treated_vs_control")
+```
+
+`plotEffects()` draws the confidence intervals of the strongest features
+(titled with the level stored in `ciLevel`), and `plotPValues()` the histogram
+of the raw *p*-values:
+
+```{r figures_effects, fig.width = 6.5, fig.height = 4.2, fig.alt = c("Effect-size forest plot showing log2 fold changes and confidence intervals for the top 12 features in treated versus control.", "Histogram of raw p-values across tested features showing enrichment near zero relative to a uniform null distribution.")}
+plotEffects(sim, "treated_vs_control", topN = 12L)
+plotPValues(sim, "treated_vs_control")
+```
+
+To inspect patterns across features and samples, or compare significant hits
+across contrasts, MastroLab provides `plotHeatmap()`, `plotCorrelation()`,
+`plotROC()`, and `plotOverlap()`. Each reads stored layers or stored results
+directly and honors the same shared `?figureOptions`:
+
+```{r figures_overview, fig.width = 6.2, fig.height = 5.4, fig.alt = c("Clustered feature-abundance heatmap of the top 15 features selected by the group contrast, with group and batch annotation bars.", "Sample-by-sample Pearson correlation heatmap ordered by Ward clustering over the observed correlation range.")}
+plotHeatmap(sim, topN = 15L)
+plotCorrelation(sim, by = "samples", method = "pearson")
+
+pRoc <- plotROC(sim, features = rownames(sim)[1L])
+pOverlap <- plotOverlap(
+    sim, names = c("treated_vs_control", "treated_vs_control_welch")
+)
+head(plotData(pRoc), 3)
+plotData(pOverlap)[, c("sets", "size")]
+```
+
+### Passing results to pathway enrichment tools
+
+MastroLab stops at statistical testing and does not bundle pathway databases
+or compound-ID mapping tables. To hand off a stored contrast to an external
+enrichment tool such as `fgsea`, `clusterProfiler`, or MetaboAnalyst, extract
+the stored table with `results()`, keep estimable features, and form a ranked
+statistic vector (or significant feature list) keyed by your compound
+identifiers:
+
+```{r enrichment_handoff}
+resTbl <- as.data.frame(results(sim, "treated_vs_control"))
+resOk <- resTbl[resTbl$status == "ok" & is.finite(resTbl$statistic), ]
+
+## Ranked named vector for preranked GSEA (e.g. fgsea::fgsea(pathways, ranks))
+ranks <- stats::setNames(resOk$statistic, rownames(resOk))
+ranks <- sort(ranks, decreasing = TRUE)
+head(ranks, 5)
+
+## Significant feature table for over-representation analysis
+sigHits <- resOk[resOk$adjPValue < 0.05, c("log2FC", "pValue", "adjPValue")]
+nrow(sigHits)
+```
+
+### 6. Multiverse robustness across candidate pipelines (`assessRobustness()`)
+
+Even well-specified statistical tests depend on upstream preprocessing choices.
+`assessPipelines()` evaluates a pipeline grid on a shared-prefix tree and gates
+pipelines by the drift check only (declining when fewer than 5 pooled QCs can
+be held out) or, when a `measuredFactor` is supplied, by normalization
+agreement. Batch correction, transformation, and normalization without a
+measured factor are not gated and pass together as sources of sensitivity.
+
+Here
+the grid varies only normalization (without a `measuredFactor`) and
+transformation, so `assessPipelines()` applies no QC gate (`ranked = FALSE`,
+`suggested()` returns `NULL`). Its summary states that all four eligible
+pipelines pass as an ungated set into `assessRobustness()`, which requires at
+least two distinct analyses. When a grid is gated by the drift check,
+`assessRobustness()` describes the set as `"drift-gated"` and lists excluded
+pipelines in `rob$pipelineSet$excluded`. Here `nBoot = 60L` is small to keep
+this page fast; an analysis uses the default (`500L` for an ungated grid,
+`5000L` when the grid can rank):
+
+```{r robustness_run}
+simRaw <- assessPipelines(
+    sim,
+    normalization = c("pqn", "mdfc"),
+    transformation = c("log", "glog"),
+    from = "driftCorrected",
+    nBoot = 60L,
+    seed = 2026L,
+    verbose = FALSE
+)
+results(simRaw, "assessPipelines")$summary
+
+simRaw <- assessRobustness(
+    simRaw,
+    group = "group",
+    contrast = c("treated", "control"),
+    covariates = "batch",
+    from = "driftCorrected",
+    minProp = 0.90,
+    seed = 2026L
+)
+
+rob <- results(simRaw, "robustness")
+rob
+head(results(simRaw, "robustness_features")[order(rob$featureSummary$pcPValue), ], 6)
+```
+
+`rob` reports `"4 of 4 ungated pipeline(s) ran"`. It states that the
+normalization and transformation stages were not gated and vary as sources of
+sensitivity, and that no QC gate was applied. The warnings printed after
+the summary were raised inside the pipelines (here the same symmetry check, by
+the PQN and MDFC steps): each is shown once with the pipelines that raised it,
+and all are kept in `rob$pipelineWarnings`.
+
+Five functions draw the stored `mastroRobustness` object:
+
+- `plotSpecCurve()`: the specification curve of one feature (Simonsohn et al.,
+  2020).
+- `plotRobustnessVolcano()`: the vibration-of-effects volcano (Patel et al.,
+  2015).
+- `plotPipelineOverlap()`: the overlap of the discoveries of each pair of
+  pipelines (Jaccard index).
+- `plotStageVariance()`: the share of variance each preprocessing stage
+  explains (`eta^2`).
+- `plotRobustnessHeatmap()`: a heatmap of the strongest features in every
+  pipeline.
+
+```{r robustness_plots, fig.width = 6.8, fig.height = 4.6, fig.alt = "Specification curve of one feature: its effect estimate across every evaluated pipeline, with the pipeline choices marked below."}
+plotSpecCurve(simRaw)
+```
+
+```{r robustness_volcano, fig.width = 6.4, fig.height = 5.6, fig.alt = "Robustness volcano plot coloring features by cross-pipeline consensus stability across the evaluated pipelines."}
+plotRobustnessVolcano(simRaw)
+```
+
+```{r robustness_overlap, fig.width = 5.4, fig.height = 4.8, fig.alt = "Pairwise overlap heatmap showing Jaccard similarity of significant feature sets between every pair of evaluated pipelines."}
+plotPipelineOverlap(simRaw)
+```
+
+```{r robustness_variance, fig.width = 6.8, fig.height = 4.2, fig.alt = "Stage variance decomposition bar plot showing the proportion of cross-pipeline variation attributable to each preprocessing stage."}
+plotStageVariance(simRaw)
+```
+
+We keep the heatmap as an object and look at its data; print it to see the
+figure:
+
+```{r robustness_heatmap}
+pHeatmap <- plotRobustnessHeatmap(simRaw)
+head(plotData(pHeatmap))
+```
+
+On this balanced cohort, `K_eff` is near `1.00` and all four
+pipelines agree closely: `"robust"` here checks only a narrow neighborhood of
+choices, so the consensus call list is nearly identical to the reference
+pipeline alone. More generally, post-hoc sample normalizations (`"pqn"`,
+`"mdfc"`, `"median"`, and related methods) tend to agree with each other when
+they share the same scale assumption (that most metabolites are unchanged
+between the groups and changes are balanced). Their agreement is not independent
+confirmation of that assumption; only an external dilution measurement (such as
+osmolality or specific gravity via `normalizeSamples(method = "measuredFactor")`)
+can settle whether a global shift between groups is dilution or biology.
+
+### 7. When pipelines disagree
+
+Multiverse robustness matters most when defensible preprocessing choices
+diverge. A well-known case in metabolomics is an **asymmetric
+metabolic perturbation** (for example, a pharmacological treatment or knockout
+that strongly up-regulates roughly one-third of measured metabolites) combined
+with biological dilution spread and low-abundance detection-limit missingness
+(Yu & Huan, 2022; Low et al., 2024).
+
+Below we simulate 120 metabolites across 12 control and 12 treated study
+samples with 52 truly altered features (36 strongly up-regulated, 10 strongly
+down-regulated, and 6 modestly up-regulated) plus 68 unchanged features,
+biological dilution variation, additive baseline noise, and mild
+low-abundance censoring. We compare eight defensible pipelines combining
+`normalization = c("pqn", "mdfc")`, `transformation = c("log", "glog")`, and
+`imputation = c("none", "qrilc")`:
+
+```{r robustness_disagree, fig.width = 6.6, fig.height = 5.2, fig.alt = c("Robustness volcano plot on an asymmetrically regulated cohort separating robust consensus features from pipeline-sensitive calls.", "Stage variance decomposition bar plot showing normalization and imputation driving cross-pipeline divergence on the asymmetric cohort.")}
+set.seed(2026L)
+nFeat <- 120L
+nPerGrp <- 12L
+nSamp <- 2L * nPerGrp
+grp <- rep(c("control", "treated"), each = nPerGrp)
+dilution <- exp(rnorm(nSamp, 0, 0.45))
+baseAbund <- exp(runif(nFeat, log(200), log(5e5)))
+
+trueFC <- numeric(nFeat)
+trueFC[1:10] <- -2.0
+trueFC[11:46] <- runif(36L, 1.8, 3.0)
+trueFC[47:52] <- 0.55
+
+mat <- matrix(0, nrow = nFeat, ncol = nSamp)
+for (i in seq_len(nFeat)) {
+    mu <- baseAbund[i] * dilution * ifelse(grp == "treated", 2^trueFC[i], 1)
+    mat[i, ] <- mu * exp(rnorm(nSamp, 0, 0.20)) + abs(rnorm(nSamp, 0, 50))
+}
+lod <- stats::quantile(mat, 0.06)
+missMask <- mat < lod & stats::runif(length(mat)) < 0.50
+for (i in seq_len(nFeat)) {
+    for (g in c("control", "treated")) {
+        idx <- which(grp == g)
+        if (sum(!missMask[i, idx]) < 4L) {
+            missMask[i, idx] <- FALSE
+        }
+    }
+}
+mat[missMask] <- NA_real_
+rownames(mat) <- sprintf("F%03d", seq_len(nFeat))
+colnames(mat) <- sprintf("S%02d", seq_len(nSamp))
+
+asymObj <- MastroExperiment(
+    mat,
+    colData = data.frame(
+        sampleType = rep("study", nSamp),
+        group = grp,
+        row.names = colnames(mat),
+        stringsAsFactors = FALSE
+    ),
+    ionMode = "positive",
+    verbose = FALSE
+)
+
+asymObj <- assessRobustness(
+    asymObj,
+    normalization = c("pqn", "mdfc"),
+    transformation = c("log", "glog"),
+    imputation = c("none", "qrilc"),
+    group = "group",
+    contrast = c("treated", "control"),
+    minProp = 0.90,
+    seed = 2026L,
+    verbose = FALSE
+)
+
+robAsym <- results(asymObj, "robustness")
+featAsym <- results(asymObj, "robustness_features")
+robAsym$sentence
+table(featAsym$classification)
+
+isTrue <- seq_len(nFeat) <= 52L
+qMat <- robAsym$matrices$adjPValue
+rows <- lapply(seq_len(ncol(qMat)), function(j) {
+    sig <- !is.na(qMat[, j]) & qMat[, j] < 0.05
+    data.frame(
+        strategy = paste0(
+            colnames(qMat)[j], " (", robAsym$pipelineTable$label[j], ")"
+        ),
+        calls = sum(sig),
+        truePositives = sum(sig & isTrue),
+        falsePositives = sum(sig & !isTrue),
+        stringsAsFactors = FALSE
+    )
+})
+robCall <- featAsym$classification == "robust"
+rows[[length(rows) + 1L]] <- data.frame(
+    strategy = "MastroLab consensus (robust)",
+    calls = sum(robCall),
+    truePositives = sum(robCall & isTrue),
+    falsePositives = sum(robCall & !isTrue),
+    stringsAsFactors = FALSE
+)
+do.call(rbind, rows)
+
+plotRobustnessVolcano(asymObj, "robustness")
+plotStageVariance(asymObj, "robustness")
+```
+
+Both warnings come from the symmetry check described in section 1; one is
+raised in the four PQN pipelines, the other in the four MDFC pipelines. They
+flag one control and all 12 treated samples. In the treated samples the log
+quotients are skewed because the treatment raises about a third of the
+metabolites.
+
+Here the single default pipeline `P01` (`pqn -> log -> none`) calls
+`r sum(!is.na(qMat[, "P01"]) & qMat[, "P01"] < 0.05)` features significant,
+including `r sum(!is.na(qMat[, "P01"]) & qMat[, "P01"] < 0.05 & !isTrue)`
+false discoveries among the 68 unchanged metabolites: the 36 strongly
+up-regulated features pull PQN's median quotient upward and shift unchanged
+metabolites spuriously downward. By contrast, `mdfc` tracks the unchanged mode
+(`Jaccard(P01, P02) =`
+`r round(robAsym$jaccardMatrix["P01", "P02"], 2)`), and `assessRobustness()`
+separates the `r sum(robCall)` robust consensus features
+(`r sum(robCall & isTrue)`/52 true positives, only
+`r sum(robCall & !isTrue)`/68 false positives) from the
+`r sum(featAsym$classification == "pipelineSensitive")` pipeline-sensitive
+calls. `plotStageVariance()` directly identifies `imputeMissing` and
+`normalizeSamples` as the two stages driving disagreement.
+
+Note also that
+`K_eff` (`r round(robAsym$kEffective, 2)`) remains modest even when call
+overlap drops to `r round(robAsym$jaccardMatrix["P01", "P02"], 2)`: because
+`K_eff` measures Spearman rank correlation of per-feature statistics across
+pipelines, a global normalization shift alters significance thresholds strongly
+while mostly preserving feature rank order. Read `K_eff`, the pairwise Jaccard
+overlap (`plotPipelineOverlap()`), and `plotStageVariance()` together.
+
+## What to look for
+
+- In `plotPValues()`, under a well-specified model, null features form a flat
+  floor near the dashed uniform expectation, with true differential metabolites
+  rising near `p = 0`. A U-shaped or sloped floor indicates unmodeled batch
+  structure or variance miscalibration.
+- In `plotEffects()`, prefer metabolites whose interval (at the level in
+  `ciLevel`, given in the panel title) excludes biologically trivial shifts
+  over hits with tiny effect sizes and narrow noise variance.
+- In `plotRobustnessVolcano()`, prioritize `"robust"` metabolites. These have
+  `propSig >= 0.90`, `janusFlag == FALSE`, and a small partial-conjunction
+  `pcAdjPValue`. Treat `"janus"` features (significant in opposite directions
+  across pipelines) as composition or normalization artifacts rather than
+  biological discoveries.
+
+## Common pitfalls
+
+- Do not pre-correct batch with group protection: running `ComBat` or
+  `removeBatchEffect` with biological groups protected and then testing
+  `~ group` inflates false positives under batch–group imbalance (Nygaard
+  et al., 2016). Pass `covariates = "batch"` to `testContrast()` instead.
+- Avoid Wilcoxon tests on tiny groups (`n <= 4` per group): with 4 vs 4
+  samples, the smallest possible two-sided exact Wilcoxon *p*-value is
+  `2 / 70 = 0.0286`, which cannot pass Benjamini–Hochberg FDR across hundreds
+  of features. `testContrast()` warns when this discrete floor occurs.
+- Avoid redundant or scaling-only duplicate pipelines: including near-duplicate
+  variants of one biased method inflates its apparent share of the multiverse.
+  `assessRobustness()` collapses univariate paths that are semantically
+  identical, such as pipelines differing only in `scaleFeatures`, before an
+  equal-weighted vote (the default, `useWeights = FALSE`). It reports
+  inverse-similarity weights (`weightedPropSig`, `kEffective`) as a descriptive
+  diagnostic. Set `useWeights = TRUE` to vote with these weights. `K_eff` near
+  1 means the pipelines rank features almost identically; robustness then tests
+  only a narrow neighborhood of choices, and a `"robust"` call is close to a
+  call under the reference pipeline (check pairwise Jaccard overlap too, since
+  a global normalization shift can change call counts substantially even when
+  feature ranks stay correlated).
+
+## What to report
+
+Report the following items:
+
+- The upstream pipeline (`pipelineOf(sim)`) and its SHA-256 digest.
+- The test engine (`limma` with `trend = TRUE, robust = TRUE`), covariates, and
+  blocking variables.
+- The declared contrast direction (`numerator - denominator`) and the number of
+  estimable features adjusted (`mTests`).
+- The FDR procedure and threshold (`BH < 0.05`).
+- The cross-pipeline robustness summary in
+  `results(simRaw, "robustness")$sentence`, which reports `K`, `K_eff`, and
+  `minProp`. Include the stage variance shares (`eta^2`).
+
+## Functions used
+
+- Container, quality control, and pipeline selection: `MastroExperiment()`,
+  `simulateMetabolomics()`, `assessDrift()`, `suggested()`, `correctDrift()`,
+  `qcMetrics()`, `filterFeatures()`, `assessPipelines()`
+- Preprocessing: `mastroPipeline()`, `pretreat()`, `pipelineOf()`
+- Univariate inference and plots: `testContrast()`, `testANOVA()`,
+  `plotVolcano()`, `plotEffects()`, `plotPValues()`, `plotHeatmap()`,
+  `plotCorrelation()`, `plotROC()`, `plotOverlap()`
+- Robustness: `assessRobustness()`, `plotSpecCurve()`,
+  `plotRobustnessVolcano()`, `plotPipelineOverlap()`, `plotStageVariance()`,
+  `plotRobustnessHeatmap()`
+- Data and provenance: `plotData()`, `results()`, `provenance()`
+
+## References
+
+- Delacre M, Lakens D, Leys C (2017) Why psychologists should by default use
+  Welch's t-test instead of Student's t-test. *Int Rev Soc Psychol*
+  30(1):92–101.
+  [doi:10.5334/irsp.82](https://doi.org/10.5334/irsp.82)
+- Di Guida R et al. (2016) Non-targeted UHPLC-MS metabolomic data processing
+  methods: a comparative investigation of normalisation, missing value
+  imputation, transformation and scaling. *Metabolomics* 12(5):93.
+  [doi:10.1007/s11306-016-1030-9](https://doi.org/10.1007/s11306-016-1030-9)
+- Hughes RA et al. (2019) Accounting for missing data in statistical analyses:
+  multiple imputation is not always the answer. *Int J Epidemiol*
+  48(4):1294–1304.
+  [doi:10.1093/ije/dyz032](https://doi.org/10.1093/ije/dyz032)
+- Karpievitch YV, Dabney AR, Smith RD (2012) Normalization and missing value
+  imputation for label-free LC-MS analysis. *BMC Bioinformatics*
+  13(Suppl 16):S5.
+  [doi:10.1186/1471-2105-13-S16-S5](https://doi.org/10.1186/1471-2105-13-S16-S5)
+- Law CW et al. (2020) A guide to creating design matrices for gene expression
+  experiments. *F1000Res* 9:1444.
+  [doi:10.12688/f1000research.27893.1](https://doi.org/10.12688/f1000research.27893.1)
+- Li M, Smyth GK (2023) Neither random nor censored: estimating
+  intensity-dependent probabilities for missing values in label-free
+  proteomics. *Bioinformatics* 39(5):btad200.
+  [doi:10.1093/bioinformatics/btad200](https://doi.org/10.1093/bioinformatics/btad200)
+- Li Y et al. (2022) Exaggerated false positives by popular differential
+  expression methods when analyzing human population samples. *Genome Biol*
+  23:79.
+  [doi:10.1186/s13059-022-02648-4](https://doi.org/10.1186/s13059-022-02648-4)
+- Low B et al. (2024) Closing the knowledge gap of post-acquisition sample
+  normalization in untargeted metabolomics. *ACS Meas Sci Au* 4(6):702–711.
+  [doi:10.1021/acsmeasuresciau.4c00047](https://doi.org/10.1021/acsmeasuresciau.4c00047)
+- Nygaard V, Rødland EA, Hovig E (2016) Methods that remove batch effects
+  while retaining group differences may lead to exaggerated confidence in
+  downstream analyses. *Biostatistics* 17(1):29–39.
+  [doi:10.1093/biostatistics/kxv027](https://doi.org/10.1093/biostatistics/kxv027)
+- O'Brien JJ et al. (2018) The effects of nonignorable missing data on
+  label-free mass spectrometry proteomics experiments. *Ann Appl Stat*
+  12(4):2075–2095.
+  [doi:10.1214/18-AOAS1144](https://doi.org/10.1214/18-AOAS1144)
+- Patel CJ, Burford B, Ioannidis JPA (2015) Assessment of vibration of effects
+  due to model specification can demonstrate the instability of observational
+  associations. *J Clin Epidemiol* 68(9):1046–1058.
+  [doi:10.1016/j.jclinepi.2015.05.029](https://doi.org/10.1016/j.jclinepi.2015.05.029)
+- Simonsohn U, Simmons JP, Nelson LD (2020) Specification curve analysis.
+  *Nat Hum Behav* 4(11):1208–1214.
+  [doi:10.1038/s41562-020-0912-z](https://doi.org/10.1038/s41562-020-0912-z)
+- Steegen S et al. (2016) Increasing transparency through a multiverse
+  analysis. *Perspect Psychol Sci* 11(5):702–712.
+  [doi:10.1177/1745691616658637](https://doi.org/10.1177/1745691616658637)
+- Uh H-W et al. (2008) Evaluation of regression methods when immunological
+  measurements are constrained by detection limits. *BMC Immunol* 9:59.
+  [doi:10.1186/1471-2172-9-59](https://doi.org/10.1186/1471-2172-9-59)
+- Yu H, Huan T (2022) MAFFIN: metabolomics sample normalization using maximal
+  density fold change with high-quality metabolic features and corrected signal
+  intensities. *Bioinformatics* 38(13):3429–3437.
+  [doi:10.1093/bioinformatics/btac355](https://doi.org/10.1093/bioinformatics/btac355)
+
+## Session info
+
+```{r session_info}
+sessionInfo()
+```

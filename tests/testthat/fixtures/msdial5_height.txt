@@ -1,0 +1,8 @@
+																																							Class	Blank	QC	Sample	Sample	QC	Sample	Sample	QC	NA	NA	NA	NA	NA	NA
+																																							File type	Blank	QC	Sample	Sample	QC	Sample	Sample	QC	NA	NA	NA	NA	NA	NA
+																																							Injection order	1	2	3	4	5	6	7	8	NA	NA	NA	NA	NA	NA
+																																							Batch ID	1	1	1	1	1	1	1	1	Average	Average	Average	Stdev	Stdev	Stdev
+Alignment ID	Average Rt(min)	Average Mz	Metabolite name	Adduct type	Post curation result	Fill %	MS/MS assigned	Reference RT	Reference m/z	Formula	Ontology	INCHIKEY	SMILES	Annotation tag (VS1.0)	RT matched	m/z matched	MS/MS matched	Comment	Manually modified for quantification	Manually modified for annotation	Isotope tracking parent ID	Isotope tracking weight number	RT similarity	m/z similarity	Simple dot product	Weighted dot product	Reverse dot product	Matched peaks count	Matched peaks percentage	Total score	S/N average	Spectrum reference file name	MS1 isotopic spectrum	MS/MS spectrum	Measured terms	Evidence source	Candidates found	Candidates above threshold	Candidates reference matched	BLK_01	QC_01	S_01	S_02	QC_02	S_03	S_04	QC_03	Blank	QC	Sample	Blank	QC	Sample
+0	1.85	180.0634	Glucose			100																	0.9	0.95	812	790	800	12	0.85	3.1					RT,m/z,MS2	MS-DIAL	3	1	1	50	1000	1200	900	1010	1500	800	990	50	1000	1100	0	10	316.23
+1	6.12	256.2402	Palmitate			100																	0.9	0.95	640	600	800	8	0.6	3.1					RT,m/z,MS2	MS-DIAL	2	1	0	0	5000	5200	4900	5100	5300	4700	4950	0	5016.67	5025	0	76.38	275.38
+2	3.3	150.1	Unknown			100																	0.9	0.95	0	0	800	0	0	3.1					RT,m/z,MS2	MS-DIAL	0	0	0	20	300	0	350	310	280	320	305	20	305	237.5	0	5	160.91

@@ -1,0 +1,202 @@
+---
+title: "Method reference"
+output: BiocStyle::html_document
+vignette: >
+  %\VignetteIndexEntry{Method reference}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+    collapse = TRUE,
+    comment = "#>"
+)
+```
+
+## Overview
+
+Every processing method in MastroLab is registered in a single internal method
+registry and paired with a structured Markdown method card under
+`methods/<step>/<id>.md` in the installed package (from `inst/methods/` in the
+source tree). Both `listMethods()` and `methodInfo()` read
+from this registry so help pages, preflight checks, and tutorial tables
+do not drift apart. Only `assessDrift()`, `assessNormalization()` with a
+`measuredFactor`, and `assessImputation()` without detection-limit censoring
+rank candidates and name a method. `assessBatch()`, `assessTransformation()`,
+`assessScaling()`, and `assessNormalization()` without a measured factor show
+diagnostic numbers only and name no method.
+
+```{r summary-counts}
+library(MastroLab)
+
+allMethods <- listMethods()
+table(allMethods$step)
+```
+
+## Methods by QC requirement
+
+Every registered method carries a `qcRequirement` tier from the method
+registry. It shows which methods work without pooled QC samples
+(`r sum(allMethods$qcRequirement != "required")` of `r nrow(allMethods)`
+methods) and which require them
+(`r sum(allMethods$qcRequirement == "required")` of `r nrow(allMethods)`):
+
+- `none`: requires no pooled QC samples (runs without them; when pooled QCs are
+  present, methods that fit on all active samples still include them unless
+  `fitOn` excludes them).
+- `optional`: runs without pooled QCs by default and optionally uses them when
+  available. Examples: `reference = "pooledQC"` for `"pqn"` and `"mdfc"`, and
+  pooled-QC fitting when >= 3 pooled QCs are active for `"glog"`.
+- `qcOrStudy`: defaults to `fitOn = "pooledQC"` and also supports explicit
+  `fitOn = "study"` when pooled QCs are absent. This tier contains `"linear"`
+  and `"batchRatio"` (which also accepts `fitOn = "reference"`).
+- `required`: requires pooled QCs (or repeated physical reference injections
+  supplied via `qcSamples`).
+
+```{r table-qc-tiers}
+tiers <- c("none", "optional", "qcOrStudy", "required")
+qcSummary <- do.call(rbind, lapply(tiers, function(tier) {
+    sub <- allMethods[allMethods$qcRequirement == tier, , drop = FALSE]
+    byStage <- vapply(unique(sub$step), function(st) {
+        ids <- sub$id[sub$step == st]
+        sprintf("%s (%d): %s", st, length(ids), paste(ids, collapse = ", "))
+    }, character(1L))
+    data.frame(
+        qcRequirement = tier,
+        count = nrow(sub),
+        methodsByStage = paste(byStage, collapse = "; "),
+        stringsAsFactors = FALSE
+    )
+}))
+knitr::kable(qcSummary, row.names = FALSE)
+```
+
+## Summary tables by pipeline stage
+
+### 1. Signal drift correction (`correctDrift()`)
+
+```{r table-drift}
+knitr::kable(
+    listMethods("drift")[, c(
+        "id", "label", "scale", "isMode", "complexity", "grade",
+        "qcRequirement", "requires"
+    )],
+    row.names = FALSE
+)
+```
+
+### 2. Batch-effect correction (`correctBatch()`)
+
+```{r table-batch}
+knitr::kable(
+    listMethods("batch")[, c(
+        "id", "label", "scale", "isMode", "usesLabels", "grade",
+        "qcRequirement", "requires"
+    )],
+    row.names = FALSE
+)
+```
+
+### 3. Sample normalization (`normalizeSamples()`)
+
+```{r table-normalization}
+knitr::kable(
+    listMethods("normalization")[, c(
+        "id", "label", "scale", "isMode", "usesLabels", "complexity",
+        "grade", "qcRequirement"
+    )],
+    row.names = FALSE
+)
+```
+
+### 4. Intensity transformation (`transformValues()`)
+
+```{r table-transformation}
+knitr::kable(
+    listMethods("transformation")[, c(
+        "id", "label", "scale", "isMode", "complexity", "grade",
+        "qcRequirement", "requires"
+    )],
+    row.names = FALSE
+)
+```
+
+### 5. Missing-value imputation (`imputeMissing()`)
+
+```{r table-imputation}
+knitr::kable(
+    listMethods("imputation")[, c(
+        "id", "label", "scale", "isMode", "complexity", "grade",
+        "qcRequirement"
+    )],
+    row.names = FALSE
+)
+```
+
+### 6. Feature scaling (`scaleFeatures()`)
+
+```{r table-scaling}
+knitr::kable(
+    listMethods("scaling")[, c(
+        "id", "label", "scale", "isMode", "complexity", "grade",
+        "qcRequirement"
+    )],
+    row.names = FALSE
+)
+```
+
+## Reading individual method cards
+
+Call `methodInfo(id)` (passing `step` when an identifier such as `"none"` or
+`"eigenMS"` exists in more than one stage) to print any card in the R console:
+
+```{r inspect-card}
+invisible(methodInfo("pqn"))
+```
+
+Below, every installed method card is rendered from `inst/methods/`:
+
+```{r render-all-cards, results = "asis", echo = FALSE}
+entries <- listMethods()
+for (i in seq_len(nrow(entries))) {
+    st <- entries$step[i]
+    id <- entries$id[i]
+    cardFile <- system.file(
+        "methods", st, paste0(id, ".md"), package = "MastroLab"
+    )
+    if (nzchar(cardFile) && file.exists(cardFile)) {
+        lines <- readLines(cardFile, warn = FALSE)
+        ## Demote card H1/H2 headings by two levels inside this vignette.
+        lines <- sub("^## ", "#### ", lines)
+        lines <- sub("^# ", "### ", lines)
+        ## Turn raw doi:10... links into browser-clickable
+        ## https://doi.org/... URLs.
+        lines <- gsub(
+            "\\(doi:(10\\.[^)\\s]+)\\)", "(https://doi.org/\\1)", lines,
+            perl = TRUE
+        )
+        lines <- gsub(
+            "(^|[[:space:](;])doi:(10\\.[^)[:space:],;]+)",
+            "\\1[doi:\\2](https://doi.org/\\2)",
+            lines
+        )
+        cat(
+            sprintf("<div id=\"card-%s-%s\"></div>\n\n", st, id),
+            paste(lines, collapse = "\n"),
+            "\n\n---\n\n",
+            sep = ""
+        )
+    }
+}
+```
+
+## Functions used
+
+- `listMethods()`, `methodInfo()`
+
+## Session info
+
+```{r session-info}
+sessionInfo()
+```

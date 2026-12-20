@@ -1,0 +1,136 @@
+---
+title: "`r params$reportTitle`"
+date: "`r params$reportData$generatedAt`"
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+    self_contained: true
+    mathjax: null
+params:
+  reportData: NULL
+  reportTitle: "MastroLab Method Assessment Report"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+    echo = FALSE,
+    message = FALSE,
+    warning = FALSE,
+    fig.width = 7.2,
+    fig.height = 4.6
+)
+repData <- params$reportData
+```
+
+## Overview
+
+- **MastroLab version:** `r repData$mastroVersion`
+- **Number of assessments included:** `r length(repData$assessments)`
+
+```{r overviewTable}
+isUncheckedHalves <- function(a) {
+    if (!is.null(a$agreement) || length(a$nResamples) != 1L) {
+        return(FALSE)
+    }
+    nRes <- a$nResamples
+    is.finite(nRes) && nRes > 0L && nRes < 4L
+}
+formatSuggested <- function(a) {
+    if (!isTRUE(a$ranked)) {
+        return("(unranked)")
+    }
+    if (length(a$suggested) != 1L || is.na(a$suggested)) {
+        if (isUncheckedHalves(a)) {
+            return("(none: halves not checked)")
+        }
+        return("(no single method)")
+    }
+    sug <- as.character(a$suggested)
+    if (isUncheckedHalves(a)) paste0(sug, " (halves not checked)") else sug
+}
+ovDf <- data.frame(
+    assessment = names(repData$assessments),
+    step = vapply(repData$assessments, `[[`, character(1), "step"),
+    layer = vapply(repData$assessments, `[[`, character(1), "layer"),
+    ranked = vapply(repData$assessments, `[[`, logical(1), "ranked"),
+    primaryCriterion = vapply(
+        repData$assessments, `[[`, character(1), "primaryCriterion"
+    ),
+    suggested = vapply(repData$assessments, formatSuggested, character(1)),
+    stringsAsFactors = FALSE
+)
+knitr::kable(ovDf, row.names = FALSE, caption = "Summary of stored assessments")
+```
+
+```{r sections, results='asis'}
+## The batch x group design check: one check, or (joint mode with batch
+## steps on several columns) a list of checks named by column.
+catDesignChecks <- function(dChk) {
+    if (is.character(dChk[["note"]])) {
+        dChk <- list(dChk)
+    }
+    for (k in seq_along(dChk)) {
+        colTxt <- if (is.null(names(dChk))) {
+            ""
+        } else {
+            sprintf(" (`%s`)", names(dChk)[k])
+        }
+        cat(sprintf(
+            "- **Batch x group design check%s:** %s (confounded: %s)\n",
+            colTxt, dChk[[k]]$note,
+            if (isTRUE(dChk[[k]]$confounded)) "yes" else "no"
+        ))
+    }
+}
+
+for (nm in names(repData$assessments)) {
+    aObj <- repData$assessments[[nm]]
+    cat(sprintf("\n\n## Assessment: `%s` (step: `%s`)\n\n", nm, aObj$step))
+    cat(sprintf(
+        "- **Input layer:** `%s` (`%s`)\n", aObj$layer, aObj$layerScale
+    ))
+    cat(sprintf("- **Primary criterion:** `%s`\n", aObj$primaryCriterion))
+    cat(sprintf("- **Selection summary:** %s\n", aObj$summary))
+    catDesignChecks(aObj$diagnostics$designConfounding)
+    cat("\n")
+
+    cat(knitr::kable(
+        aObj$table,
+        digits = 4,
+        row.names = FALSE,
+        caption = sprintf("Candidate comparison table for %s", nm)
+    ), sep = "\n")
+    cat("\n\n")
+
+    pSum <- tryCatch(
+        MastroLab::plotAssessmentSummary(aObj),
+        error = function(e) NULL
+    )
+    if (!is.null(pSum)) {
+        print(pSum)
+        cat("\n\n")
+    }
+    if (isTRUE(aObj$ranked)) {
+        pDiff <- tryCatch(
+            MastroLab::plotAssessmentDifferences(aObj),
+            error = function(e) NULL
+        )
+        if (!is.null(pDiff)) {
+            print(pDiff)
+            cat("\n\n")
+        }
+    }
+    extraPlots <- list(
+        MastroLab::plotMeanSD, MastroLab::plotSymmetry,
+        MastroLab::plotDisagreement, MastroLab::plotAssessmentRSD
+    )
+    for (extraPlot in extraPlots) {
+        pEx <- tryCatch(extraPlot(aObj), error = function(e) NULL)
+        if (!is.null(pEx)) {
+            print(pEx)
+            cat("\n\n")
+        }
+    }
+}
+```

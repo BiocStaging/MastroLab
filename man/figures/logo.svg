@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 462" width="400" height="462" shape-rendering="geometricPrecision" role="img" aria-labelledby="ml-hex-title ml-hex-desc">
+  <title id="ml-hex-title">MastroLab</title>
+  <desc id="ml-hex-desc">MastroLab R package hex logo: The Meridian M, combining a graduated astrolabe dial and twin metabolomics peaks in plum and teal.</desc>
+  <defs>
+    <radialGradient id="ml-hex-bg" cx="50%" cy="40%" r="64%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="62%" stop-color="#faf9f5"/>
+      <stop offset="100%" stop-color="#f2efe7"/>
+    </radialGradient>
+    <linearGradient id="ml-trim-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#93389a"/>
+      <stop offset="50%" stop-color="#6e5b97"/>
+      <stop offset="100%" stop-color="#12a08c"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Outer halo (keeps dark rim crisp on dark backgrounds) & exact regular hex frame -->
+  <polygon points="200.00,17.00 385.33,124.00 385.33,338.00 200.00,445.00 14.67,338.00 14.67,124.00" fill="none" stroke="#ebe8f2" stroke-width="14" stroke-linejoin="round"/>
+  <polygon points="200.00,17.00 385.33,124.00 385.33,338.00 200.00,445.00 14.67,338.00 14.67,124.00" fill="url(#ml-hex-bg)" stroke="#14131a" stroke-width="10.5" stroke-linejoin="round"/>
+  <polygon points="200.00,36.00 368.87,133.50 368.87,328.50 200.00,426.00 31.13,328.50 31.13,133.50" fill="none" stroke="url(#ml-trim-grad)" stroke-width="2.4" opacity="0.62" stroke-linejoin="round"/>
+
+  <!-- The Meridian M astrolabe emblem -->
+  <g transform="translate(80, 42) scale(1.2)">
+    <!-- Suspension ring & sculpted kursi throne (tangent to mater rim) -->
+    <circle cx="100" cy="17.5" r="7.2" fill="none" stroke="#14131a" stroke-width="3.4"/>
+    <path d="M 83.5 36.8 C 90.2 34.4 94.4 27.6 100 24.7 C 105.6 27.6 109.8 34.4 116.5 36.8"
+          fill="none" stroke="#14131a" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Subtle graduated mater limb band -->
+    <path d="M 100 35 A 73 73 0 1 0 100 181 A 73 73 0 1 0 100 35 Z M 100 47 A 61 61 0 1 1 100 169 A 61 61 0 1 1 100 47 Z"
+          fill="#f0ece2" fill-rule="evenodd" opacity="0.78"/>
+    <circle cx="100" cy="108" r="73" fill="none" stroke="#14131a" stroke-width="3.6"/>
+    <circle cx="100" cy="108" r="61" fill="none" stroke="#726f68" stroke-width="1.35" opacity="0.78"/>
+
+    <!-- 36 exact radial degree ticks (every 10 deg) -->
+    <g stroke-linecap="round">
+      <line x1="100.00" y1="46.80" x2="100.00" y2="35.60" stroke="#14131a" stroke-width="2.3" opacity="0.95"/>
+      <line x1="111.39" y1="43.40" x2="112.57" y2="36.70" stroke="#6b6963" stroke-width="1.0" opacity="0.52"/>
+      <line x1="122.44" y1="46.36" x2="124.76" y2="39.97" stroke="#6b6963" stroke-width="1.0" opacity="0.52"/>
+      <line x1="131.30" y1="53.79" x2="136.20" y2="45.30" stroke="#14131a" stroke-width="1.45" opacity="0.72"/>
+      <line x1="142.17" y1="57.75" x2="146.54" y2="52.54" stroke="#6b6963" stroke-width="1.0" opacity="0.52"/>
+      <line x1="150.25" y1="65.83" x2="155.46" y2="61.46" stroke="#6b6963" stroke-width="1.0" opacity="0.52"/>
+      <line x1="154.21" y1="76.70" x2="162.70" y2="71.80" stroke="#14131a" stroke-width="1.45" opacity="0.72"/>
+      <line x1="161.64" y1="85.56" x2="168.03" y2="83.24" stroke="#6b6963" stroke-width="1.0" opacity="0.52"/>
+      <line x1="164.60" y1="96.61" x2="171.30" y2="95.43" stroke="#6b6963" stroke-width="1.0" opacity="0.52"/>
+      <line x1="161.20" y1="108.00" x2="172.40" y2="108.00" stroke="#14131a" stroke-width="2.3" opacity="0.95"/>
+      <line x1="164.60" y1="119.39" x2="171.30" y2="120.57" stroke="#6b6963" stroke-width="1.0" opacity="0.52"/>
+      <line x1="161.64" y1="130.44" x2="168.03" y2="132.76" stroke="#6b6963" stroke-width="1.0" opacity="0.52"/>
+      <line x1="154.21" y1="139.30" x2="162.70" y2="144.20" stroke="#14131a" stroke-width="1.45" opacity="0.72"/>
+      <line x1="150.25" y1="150.17" x2="155.46" y2="154.54" stroke="#6b6963" stroke-width="1.0" opacity="0.52"/>
+      <line x1="142.17" y1="158.25" x2="146.54" y2="163.46" stroke="#6b6963" stroke-width="1.0" opacity="0.52"/>
+      <line x1="131.30" y1="162.21" x2="136.20" y2="170.70" stroke="#14131a" stroke-width="1.45" opacity="0.72"/>
+      <line x1="122.44" y1="169.64" x2="124.76" y2="176.03" stroke="#6b6963" stroke-width="1.0" opacity="0.52"/>
+      <line x1="111.39" y1="172.60" x2="112.57" y2="179.30" stroke="#6b6963" stroke-width="1.0" opacity="0.52"/>
+      <line x1="100.00" y1="169.20" x2="100.00" y2="180.40" stroke="#14131a" stroke-width="2.3" opacity="0.95"/>
+      <line x1="88.61" y1="172.60" x2="87.43" y2="179.30" stroke="#6b6963" stroke-width="1.0" opacity="0.52"/>
+      <line x1="77.56" y1="169.64" x2="75.24" y2="176.03" stroke="#6b6963" stroke-width="1.0" opacity="0.52"/>
+      <line x1="68.70" y1="162.21" x2="63.80" y2="170.70" stroke="#14131a" stroke-width="1.45" opacity="0.72"/>
+      <line x1="57.83" y1="158.25" x2="53.46" y2="163.46" stroke="#6b6963" stroke-width="1.0" opacity="0.52"/>
+      <line x1="49.75" y1="150.17" x2="44.54" y2="154.54" stroke="#6b6963" stroke-width="1.0" opacity="0.52"/>
+      <line x1="45.79" y1="139.30" x2="37.30" y2="144.20" stroke="#14131a" stroke-width="1.45" opacity="0.72"/>
+      <line x1="38.36" y1="130.44" x2="31.97" y2="132.76" stroke="#6b6963" stroke-width="1.0" opacity="0.52"/>
+      <line x1="35.40" y1="119.39" x2="28.70" y2="120.57" stroke="#6b6963" stroke-width="1.0" opacity="0.52"/>
+      <line x1="38.80" y1="108.00" x2="27.60" y2="108.00" stroke="#14131a" stroke-width="2.3" opacity="0.95"/>
+      <line x1="35.40" y1="96.61" x2="28.70" y2="95.43" stroke="#6b6963" stroke-width="1.0" opacity="0.52"/>
+      <line x1="38.36" y1="85.56" x2="31.97" y2="83.24" stroke="#6b6963" stroke-width="1.0" opacity="0.52"/>
+      <line x1="45.79" y1="76.70" x2="37.30" y2="71.80" stroke="#14131a" stroke-width="1.45" opacity="0.72"/>
+      <line x1="49.75" y1="65.83" x2="44.54" y2="61.46" stroke="#6b6963" stroke-width="1.0" opacity="0.52"/>
+      <line x1="57.83" y1="57.75" x2="53.46" y2="52.54" stroke="#6b6963" stroke-width="1.0" opacity="0.52"/>
+      <line x1="68.70" y1="53.79" x2="63.80" y2="45.30" stroke="#14131a" stroke-width="1.45" opacity="0.72"/>
+      <line x1="77.56" y1="46.36" x2="75.24" y2="39.97" stroke="#6b6963" stroke-width="1.0" opacity="0.52"/>
+      <line x1="88.61" y1="43.40" x2="87.43" y2="36.70" stroke="#6b6963" stroke-width="1.0" opacity="0.52"/>
+    </g>
+
+    <!-- Off-center stereographic ecliptic ring -->
+    <circle cx="100" cy="96" r="43.5" fill="none" stroke="#e26b1b" stroke-width="2.3" opacity="0.88"/>
+
+    <!-- Subtle almucantar horizon arc & axle-aligned tapered alidade sighting bar -->
+    <path d="M 47 126 Q 100 96 153 126" fill="none" stroke="#6b6963" stroke-width="1.3" stroke-dasharray="3 3" opacity="0.62"/>
+    <polygon points="57.62,135.53 66.25,132.59 135.12,95.97 142.38,90.47 133.75,93.41 64.88,130.03" fill="#6b6963" opacity="0.76"/>
+
+    <!-- Architectural Peak-M (Rete + twin metabolomics peaks) -->
+    <path d="M 60 144 L 74 75 L 100 113 L 126 75 L 140 144"
+          fill="none" stroke="#14131a" stroke-width="7.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Plum & Teal peak star-pointers with delicate outer halo rings -->
+    <circle cx="74" cy="75" r="13.4" fill="none" stroke="#93389a" stroke-width="1.2" opacity="0.32"/>
+    <circle cx="74" cy="75" r="9.8" fill="#93389a" stroke="#faf9f5" stroke-width="2.6"/>
+    <circle cx="126" cy="75" r="13.4" fill="none" stroke="#12a08c" stroke-width="1.2" opacity="0.32"/>
+    <circle cx="126" cy="75" r="9.8" fill="#12a08c" stroke="#faf9f5" stroke-width="2.6"/>
+
+    <!-- Central astrolabe axle pin -->
+    <circle cx="100" cy="113" r="6.8" fill="#faf9f5" stroke="#e26b1b" stroke-width="2.8"/>
+    <circle cx="100" cy="113" r="2.3" fill="#14131a"/>
+  </g>
+
+  <!-- Crisp Swiss grotesque wordmark in the full-width middle band of the hex -->
+  <text x="200" y="320" text-anchor="middle" fill="#14131a"
+        font-family="'IBM Plex Sans', 'Inter', 'Helvetica Neue', Helvetica, Arial, system-ui, sans-serif"
+        font-weight="700" font-size="45" letter-spacing="-0.02em">MastroLab</text>
+
+  <!-- Balanced bottom coordinate ornament -->
+  <line x1="138" y1="351" x2="262" y2="351" stroke="#14131a" stroke-width="2.2" opacity="0.22" stroke-linecap="round"/>
+  <circle cx="176" cy="374" r="6.6" fill="#93389a"/>
+  <circle cx="200" cy="374" r="5.2" fill="#e26b1b"/>
+  <circle cx="224" cy="374" r="6.6" fill="#12a08c"/>
+</svg>

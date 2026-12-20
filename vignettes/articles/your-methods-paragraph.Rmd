@@ -1,0 +1,136 @@
+---
+title: "Your Methods paragraph"
+output: BiocStyle::html_document
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+    collapse = TRUE,
+    comment = "#>"
+)
+```
+
+## What you will have at the end
+
+The Methods paragraph that `methodsText()` writes from your analysis, a
+`.bib` file of its references, and a list of what to check before you paste
+the paragraph into a paper.
+
+## 1. Run an analysis
+
+`methodsText()` describes what was run, so it needs an analysis first. This
+guide runs a short analysis on the simulated example data. Drift assessment and
+correction run first: on `exampleData()`, `assessDrift()` suggests `"none"`
+(when `suggested()` returns `NA` on another study, this tutorial applies
+`"loess"` as a stated default, not tested on those data; see
+[Drift and batch correction](drift-and-batch-correction.html)). Next come
+quality-control metrics and
+filtering of noisy features on the drift-corrected layer, a log transformation
+(sample normalization is skipped here only to keep the walkthrough short), and
+a test of treated against control samples. These steps are an example, not a
+recommendation; to choose methods with evidence, see
+[Choosing processing methods with evidence](choosing-methods-with-evidence.html).
+
+```{r analysis}
+suppressPackageStartupMessages(library(MastroLab))
+
+ex <- exampleData()
+ex <- assessDrift(
+    ex, candidates = c("none", "linear", "loess"),
+    seed = 42L, verbose = FALSE
+)
+driftMethod <- suggested(ex, "assessDrift")
+if (is.na(driftMethod)) driftMethod <- "loess"
+ex <- correctDrift(ex, method = driftMethod, verbose = FALSE)
+ex <- qcMetrics(ex, from = "driftCorrected", verbose = FALSE)
+ex <- filterFeatures(ex, verbose = FALSE)
+ex <- transformValues(ex, method = "log", verbose = FALSE)
+ex <- testContrast(
+    ex, group = "group", contrast = c("treated", "control"), verbose = FALSE
+)
+```
+
+Each of these steps is recorded in the object's provenance log,
+`provenance(ex)`: the function, the method, the input and output layers, the
+package version and any warnings (`?provenance`).
+
+## 2. Write the paragraph
+
+`methodsText()` returns the text with its parts and references. Printing
+`mt` shows the text and a count of the references; here the text, `mt$text`,
+is wrapped to the width of the page with `strwrap()`.
+
+```{r methods-text}
+mt <- methodsText(ex)
+names(mt$paragraphs)
+writeLines(strwrap(mt$text, width = 76))
+```
+
+The `r length(mt$paragraphs)` paragraphs follow the analysis:
+
+- the data and their quality control, with the threshold of every rule that
+  could run (a rule the design cannot support, for example without blanks, is
+  named as not applied) and how many features were excluded;
+- the drift assessment and its outcome;
+- the processing of the layer that the test used, step by step, with the digest
+  (SHA-256) of that pipeline;
+- the test with its settings.
+
+Inside the text,
+each method is cited by its DOI, and functions are named in backticks
+(`` `qcMetrics()` ``): turn them into the citation and wording style of your
+journal. `mt$paragraphs` holds the same paragraphs one by one.
+
+## 3. Save the references
+
+The references are in the same object (`?methodsText`): `mt$citations` holds
+them as an R bibliography, `mt$bibtex` as BibTeX text, and `mt$doiOnly`
+lists any reference known only by its DOI. Write the BibTeX text to a
+`.bib` file for your reference manager:
+
+```{r bib-file}
+length(mt$citations)
+mt$doiOnly
+
+bibFile <- file.path(tempdir(), "methods.bib")
+writeLines(mt$bibtex, bibFile)
+writeLines(head(readLines(bibFile), 8))
+```
+
+The file goes to a temporary folder here; give a path of your own instead.
+
+## 4. Check it before you paste it
+
+The paragraph describes what was run, read from the record of the object;
+you are the author of the paper, and you are responsible for what it says.
+From `?methodsText`, before you paste it:
+
+- It covers only what MastroLab recorded: the provenance log, the layers,
+  the stored results and the method registry. How the samples were
+  collected, prepared and measured, and how the peaks were picked, are not
+  among them; write those parts yourself.
+- It describes one line of processing: the layer(s) that the stored
+  statistics and models used (or, when none is stored, the newest layer, and
+  it says so). Steps whose method is `"none"`, and layers on other branches,
+  are not described.
+- For version numbers, it names the MastroLab version(s) stored in the
+  record, and names the versions of this session only as those that wrote
+  the text.
+- When the processing used the group labels, or a filter chose the features
+  with them, or a step was forced past an invalid order, the text says so in
+  a sentence that names the step or the filter. After such a filter, every
+  result on the object used the labels.
+- Any reference known only by its DOI (listed in `mt$doiOnly`, and counted
+  when you print `mt`) must be completed from the DOI before use.
+
+## Where next
+
+- [Figures and reporting](figures-and-reporting.html), step 9: the Methods
+  text with the rest of the reporting (figures and HTML reports).
+- `?methodsText` and `?provenance`: what the text is built from.
+
+## Session info
+
+```{r session-info}
+sessionInfo()
+```

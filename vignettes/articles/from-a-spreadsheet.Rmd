@@ -1,0 +1,875 @@
+---
+title: "From your spreadsheet to MastroLab"
+output: BiocStyle::html_document
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+    collapse = TRUE,
+    comment = "#>"
+)
+## Every chunk runs in a fresh folder, into which the first chunk copies
+## the example files, so that each call reads a file by its name.
+exampleFolder <- tempfile("from-a-spreadsheet-")
+dir.create(exampleFolder)
+knitr::opts_knit$set(root.dir = exampleFolder)
+## Small counts from the run, written as words in the text.
+inWords <- function(n) {
+    words <- c("one", "two", "three", "four", "five", "six", "seven",
+               "eight", "nine", "ten")
+    if (n >= 1 && n <= length(words)) words[n] else format(n)
+}
+```
+
+```{r sheet-drawing, include = FALSE}
+## Draws part of a sheet as a grid of cells, with the sheet's row numbers
+## and column letters, the table outlined and its columns colored by
+## what the call declares them to be. Used for the two figures only.
+sheetCells <- function(file, sheet = 1) {
+    cells <- suppressMessages(readxl::read_excel(
+        file, sheet = sheet, col_names = FALSE, col_types = "text",
+        range = readxl::cell_limits(c(1, 1), c(NA, NA)),
+        .name_repair = "minimal"
+    ))
+    cells <- as.matrix(cells)
+    cells[is.na(cells)] <- ""
+    cells
+}
+
+a1Cell <- function(ref) {
+    letters <- gsub("[0-9]", "", ref)
+    column <- vapply(strsplit(letters, ""), function(l) {
+        sum(match(l, LETTERS) * 26^rev(seq_along(l) - 1))
+    }, numeric(1))
+    c(row = as.integer(gsub("[A-Z]", "", ref)), col = column)
+}
+
+mergedRanges <- function(file) {
+    xml <- paste(readLines(unz(file, "xl/worksheets/sheet1.xml"),
+        warn = FALSE), collapse = "")
+    refs <- regmatches(xml, gregexpr("<mergeCell ref=\"[A-Z0-9:]+\"", xml))
+    sub("<mergeCell ref=\"([A-Z0-9:]+)\"", "\\1", refs[[1L]])
+}
+
+drawSheet <- function(cells, rows, cols, table, headerRows, roles,
+                      merges = character()) {
+    cells <- cells[rows, cols, drop = FALSE]
+    ## A heading merged over several columns does not widen its first one.
+    sized <- cells
+    for (m in merges) {
+        ends <- lapply(strsplit(m, ":")[[1L]], a1Cell)
+        if (ends[[2L]][["col"]] > ends[[1L]][["col"]]) {
+            sized[match(ends[[1L]][["row"]], rows),
+                  match(ends[[1L]][["col"]], cols)] <- ""
+        }
+    }
+    ## Header cells are bold, and bold letters are wider.
+    chars <- nchar(sized)
+    bold <- rows >= table[["top"]] & rows < table[["top"]] + headerRows
+    chars[bold, ] <- chars[bold, ] * 1.15
+    width <- (pmax(4, apply(chars, 2L, max)) + 1.5) * 0.12
+    left <- c(0, cumsum(width))[seq_along(cols)]
+    grid <- expand.grid(i = seq_along(rows), j = seq_along(cols))
+    grid$row <- rows[grid$i]
+    grid$col <- cols[grid$j]
+    grid$text <- cells[cbind(grid$i, grid$j)]
+    grid$xmin <- left[grid$j]
+    grid$xmax <- grid$xmin + width[grid$j]
+    grid$ymax <- 1 - grid$i
+    grid$ymin <- -grid$i
+    inTable <- grid$row >= table[["top"]] & grid$row <= table[["bottom"]] &
+        grid$col >= table[["left"]] & grid$col <= table[["right"]]
+    grid$role <- NA_character_
+    for (r in names(roles)) {
+        grid$role[inTable & grid$col %in% roles[[r]]] <- r
+    }
+    grid$header <- inTable & grid$row < table[["top"]] + headerRows
+    for (m in merges) {
+        ends <- lapply(strsplit(m, ":")[[1L]], a1Cell)
+        span <- grid$row >= ends[[1L]][["row"]] &
+            grid$row <= ends[[2L]][["row"]] &
+            grid$col >= ends[[1L]][["col"]] & grid$col <= ends[[2L]][["col"]]
+        first <- which(span & grid$row == ends[[1L]][["row"]] &
+            grid$col == ends[[1L]][["col"]])
+        grid$xmax[first] <- max(grid$xmax[span])
+        grid$ymin[first] <- min(grid$ymin[span])
+        grid <- grid[!span | seq_len(nrow(grid)) == first, ]
+    }
+    outline <- data.frame(
+        xmin = left[match(table[["left"]], cols)],
+        xmax = max(grid$xmax[grid$col == table[["right"]]]),
+        ymax = 1 - match(table[["top"]], rows),
+        ymin = -match(table[["bottom"]], rows)
+    )
+    colors <- c("#93389a", "#12a08c", "#e26b1b", "#a791fa")
+    colors <- stats::setNames(colors[seq_along(roles)], names(roles))
+    ggplot2::ggplot(grid) +
+        ggplot2::geom_rect(
+            ggplot2::aes(
+                xmin = xmin, xmax = xmax, ymin = ymin, ymax = ymax,
+                fill = role, alpha = header
+            ),
+            colour = "grey70", linewidth = 0.2
+        ) +
+        ggplot2::geom_text(
+            ggplot2::aes(
+                x = xmin + 0.08, y = (ymin + ymax) / 2, label = text,
+                fontface = ifelse(header, "bold", "plain")
+            ),
+            hjust = 0, size = 2.8
+        ) +
+        ggplot2::geom_rect(
+            data = outline,
+            ggplot2::aes(xmin = xmin, xmax = xmax, ymin = ymin, ymax = ymax),
+            fill = NA, colour = "black", linewidth = 0.9
+        ) +
+        ggplot2::annotate(
+            "text", x = left + width / 2, y = 0.5, label = LETTERS[cols],
+            size = 3, colour = "grey35"
+        ) +
+        ggplot2::annotate(
+            "text", x = -0.15, y = 0.5 - seq_along(rows), label = rows,
+            hjust = 1, size = 3, colour = "grey35"
+        ) +
+        ggplot2::scale_fill_manual(
+            values = colors, breaks = names(roles), na.value = "white",
+            name = NULL
+        ) +
+        ggplot2::scale_alpha_manual(
+            values = c(`FALSE` = 0.22, `TRUE` = 0.55), guide = "none"
+        ) +
+        ggplot2::coord_cartesian(clip = "off") +
+        ggplot2::theme_void() +
+        ggplot2::theme(
+            legend.position = "bottom",
+            plot.margin = ggplot2::margin(6, 6, 6, 18)
+        )
+}
+```
+
+If you are still free to choose the shape of your table, or are not sure
+which shape it has, start with [Which shape is my
+table?](which-table-shape.html). It shows a recommended format with a
+template, and a picture of each shape that the reader takes.
+
+## What you will have at the end
+
+A table of results from a service laboratory, read into MastroLab with one
+call to `readTable()`. This guide calls `readTable()` *the reader*.
+MastroLab calls each measured compound a *feature*. You will know what to
+tell the reader about your table, what it answers when a part is missing,
+and what it gives back.
+
+`readTable()` reads CSV files (comma-separated values: plain text, one line
+per row), tab-separated text files and Excel workbooks (`.xlsx`). For
+Excel files it needs the package `readxl`, which you install once with
+`install.packages("readxl")`.
+
+## The example files
+
+This guide uses invented files that come with MastroLab. The code
+below copies them into your working folder. Each call then reads a file by
+its name, as you will read your own.
+
+```{r files}
+suppressPackageStartupMessages(library(MastroLab))
+
+examples <- c(
+    "L8_facility_like.xlsx", "T1_nondetect_tokens.csv",
+    "M1_merged_headings.xlsx"
+)
+copied <- file.copy(
+    system.file("extdata", examples, package = "MastroLab"), "."
+)
+```
+
+## Tell the reader what your table is
+
+```{r facility-sheet, include = FALSE}
+sheetNames <- readxl::excel_sheets("L8_facility_like.xlsx")
+dataSheet <- sheetCells("L8_facility_like.xlsx", "Data")
+firstTable <- lapply(strsplit("B6:K15", ":")[[1L]], a1Cell)
+```
+
+The invented workbook `L8_facility_like.xlsx` is laid out as results from
+a service laboratory often are. It has `r inWords(length(sheetNames))`
+sheets: a form, a short text on the method, a list of the samples, and the
+results on the sheet "Data". That sheet holds several tables, one under
+another. The figure below shows its top.
+
+```{r facility-figure, echo = FALSE, fig.width = 9, fig.height = 6, fig.cap = "The top of the sheet \"Data\", with the sheet's row numbers and column letters. The black outline marks the first table. Darker cells are its header rows, the rows at its top that label the columns. The colors show what each column is declared to be in the call below.", fig.alt = "A grid of spreadsheet cells. A title row reads Abs. Peak Area. Below it the first table is outlined. It has header rows, a column of compound names, columns of retention times and masses, and one column of peak areas per sample. A second table starts further down."}
+drawSheet(
+    dataSheet, rows = 1:20, cols = 1:12,
+    table = c(
+        top = firstTable[[1L]][["row"]], left = firstTable[[1L]][["col"]],
+        bottom = firstTable[[2L]][["row"]], right = firstTable[[2L]][["col"]]
+    ),
+    headerRows = 2,
+    roles = list(
+        "featureId: names the metabolite" = 2,
+        "annotation: describes it" = 3:6,
+        "values: one column per sample" = 7:11
+    )
+)
+```
+
+The call below reads the first table. Each line answers one question about
+it.
+
+```{r finished-call}
+roles <- data.frame(
+    sampleId = c("Sample_15", "Sample_16", "Sample_17", "Sample_18",
+                 "Sample_19"),
+    sampleType = c("study", "study", "study", "study", "processBlank")
+)
+
+x <- readTable(
+    "L8_facility_like.xlsx",
+    sheet = "Data",                 # which sheet
+    range = "B6:K15",               # which rectangle of cells is the table
+    headerRows = 2,                 # how many of its top rows are headers
+    sampleIdRow = 2,                # the header row with the sample IDs
+    sampleInfoRows = c(name = 1),   # a header row that describes samples
+    samplesIn = "columns",          # one row per metabolite
+    featureId = "Compound",         # the column that names the metabolite
+    annotation = c("RT from", "RT to", "RT", "Mass [Da]"), # describe it
+    values = 6:10,                  # the columns that hold the values
+    sampleData = roles,             # what each sample is
+    missingAs = "zero",             # a zero means "not detected"
+    steps = character()             # the values are raw
+)
+```
+
+What each line says:
+
+- `sheet`: the sheet that holds the table. A workbook with more than one
+  sheet needs it. MastroLab does not pick a sheet for you.
+- `range`: the rectangle of cells that is the table, written as in a
+  spreadsheet: the top-left cell, a colon, the bottom-right cell. It starts
+  at the first header row. A title above the table, such as "Abs. Peak
+  Area", stays outside.
+- `headerRows`: how many rows at the top of the table are header rows.
+  A header row labels the columns; it holds no values. Without
+  `headerRows` the reader takes one header row. When that does not fit,
+  its message says which rows it took as the header and points to
+  `headerRows`.
+- `sampleIdRow` and `sampleInfoRows`: what the header rows hold
+  above the value columns. Their numbers count the header rows from the
+  top of the table, not the rows of the sheet. The upper header row holds
+  a longer name for each sample, which is kept under the name `name`. The
+  lower one holds the sample codes. They become the sample IDs, the names
+  by which MastroLab knows each sample. Without `sampleIdRow`, the sample
+  IDs come from the last header row.
+- `samplesIn = "columns"`: the table has one row per metabolite and one
+  column per sample. The part "Other tables" shows the other layouts.
+- `featureId`, `annotation` and `values`: what each column is.
+  `featureId` is the column that names the feature, `annotation` the
+  columns that describe it, and `values` the columns that hold the
+  measurements. You name a column by
+  the text of its header cells or by its position, counted from the first
+  column of the table. Every column must be in exactly one of these, or in
+  `drop` to leave it out.
+- `sampleData`: what each sample is, as a table with one row per
+  sample. Its column `sampleId` holds the sample IDs. Its column
+  `sampleType` gives each sample a role, such as study sample, pooled QC or
+  blank. A pooled QC (quality control) is a mix of all the samples,
+  injected again and again to check the run. A process blank
+  (`"processBlank"`) is a blank taken through the sample preparation. A
+  role that MastroLab does not know stops the reader, and the message lists
+  the roles it knows. Nothing is read from the name "Blank": without this
+  table, the blank would count as a study sample.
+- `missingAs = "zero"`: what a zero means. Here a zero means that the
+  laboratory found no peak, that is, no signal of the compound. The reader
+  turns the zero into a *gap*, a place without a value, and records that
+  the metabolite was not detected there.
+- `tokens`, not needed here: what each text in a value cell means. This
+  table holds only numbers. The part "Texts in value cells" below shows a
+  table that needs it.
+- `steps = character()`: the values are raw. No processing was applied
+  before you got them, such as normalization, which makes the samples
+  comparable with each other. A table that was processed names its steps,
+  with the names shown in the part "A processing step by another name"
+  below. MastroLab keeps the steps with the values, and some later
+  functions read them; that part says which.
+
+The reader then reports what it read: the sheet, the cells, the header
+rows, the size of the table and the samples. It also counts the values of
+each kind: here `r sum(valueStatus(x) == "measured")` measured values and
+`r sum(valueStatus(x) == "notDetected")` zeros recorded as not detected.
+
+Its last note lists what the call did not declare and what the reader
+assumed instead. It also says how to declare each. The *batch* is the run
+in which each sample was measured, and the *injection order* is the order
+of the samples in that run. The *ion mode* says whether the instrument
+measured the compounds as positive or as negative ions.
+
+The note before the report says that the values were taken to be on a
+linear scale, not logarithms. A table of logarithms needs `scale = "log"`.
+
+## What the reader answers when a part is missing
+
+You do not have to get the call right at the first try. A missing part
+stops the reader, and its message says what to add. The calls below leave
+out one part at a time.
+
+### No sheet
+
+```{r no-sheet, error = TRUE}
+readTable("L8_facility_like.xlsx", samplesIn = "columns", steps = character())
+```
+
+The reader lists the sheets and reads none of them.
+
+`samplesIn` and `steps` have no default either. Without them, too, the
+reader stops and says what to give.
+
+### No rectangle
+
+```{r no-range, error = TRUE}
+readTable(
+    "L8_facility_like.xlsx", sheet = "Data",
+    samplesIn = "columns", steps = character()
+)
+```
+
+Without `range`, the table runs from the first to the last row and column
+of the sheet that hold anything. This sheet holds several tables with
+empty rows between them, so the reader stops. It lists the runs of rows
+and columns that hold cells. Here each run is one table, with its title in
+its first row. The message offers a rectangle for the first run, but it
+applies nothing until you declare it. The rectangle starts below the
+title, at the first header row, as the figure above shows. The message
+also warns that a title above the header rows and a totals row below the
+last metabolite must stay outside the rectangle.
+
+### No value columns
+
+```{r no-values, error = TRUE}
+readTable(
+    "L8_facility_like.xlsx", sheet = "Data", range = "B6:K15",
+    headerRows = 2, sampleIdRow = 2, sampleInfoRows = c(name = 1),
+    samplesIn = "columns", featureId = "Compound",
+    annotation = c("RT from", "RT to", "RT", "Mass [Da]"),
+    steps = character()
+)
+```
+
+Every column must be declared. The message lists each column that is not,
+with its first value. When these are the value columns, it gives the line
+to copy. It also says which rows it took as the header, and points to
+`headerRows` in case the headings fill more rows.
+
+### Zeros, and no `missingAs`
+
+```{r no-missing-as, error = TRUE}
+readTable(
+    "L8_facility_like.xlsx", sheet = "Data", range = "B6:K15",
+    headerRows = 2, sampleIdRow = 2, sampleInfoRows = c(name = 1),
+    samplesIn = "columns", featureId = "Compound",
+    annotation = c("RT from", "RT to", "RT", "Mass [Da]"), values = 6:10,
+    steps = character()
+)
+```
+
+A zero can mean that nothing was found. It can also be a real measurement.
+The reader does not choose: it counts the zeros and names the choices.
+
+### A processing step by another name
+
+`steps` takes `character()` for raw values, or the names of processing
+steps that later functions of MastroLab read. Any other name stops the
+reader, even another spelling of an accepted name. The message lists the
+names it accepts:
+
+```{r wrong-step, error = TRUE}
+readTable(
+    "L8_facility_like.xlsx", sheet = "Data", range = "B6:K15",
+    headerRows = 2, sampleIdRow = 2, sampleInfoRows = c(name = 1),
+    samplesIn = "columns", featureId = "Compound",
+    annotation = c("RT from", "RT to", "RT", "Mass [Da]"), values = 6:10,
+    missingAs = "zero", steps = "normalised"
+)
+```
+
+A name that no later function reads would be stored for nothing, so the
+reader refuses it.
+
+The steps are kept with the values, and some functions read them. Values
+declared as scaled cannot be scaled again: the function stops. Values
+declared as transformed stop a second logarithm, for example.
+`allowInvalidOrder = TRUE` turns such a stop into a warning. A second
+normalization warns, and so does a normalization of values declared as
+imputed. A second drift or batch correction, or a second imputation, runs
+without a word about the first: not every function checks its own step.
+
+### Texts in value cells
+
+Many tables hold a text where there is no number, such as `n.d.`, `<LOD`
+or `No Peak`. The invented file `T1_nondetect_tokens.csv` holds many such
+texts. Its first header row holds the sample IDs, its second the group of
+each sample.
+
+```{r no-tokens, error = TRUE}
+readTable(
+    "T1_nondetect_tokens.csv", samplesIn = "columns", steps = character(),
+    headerRows = 2, sampleIdRow = 1, sampleInfoRows = c(group = 2),
+    featureId = 1, values = 2:9, qcLabel = "QC"
+)
+```
+
+The message lists each text on its own line, with the first cell where it
+occurs. Each text is written as it must appear in `tokens`, so you can copy
+it. The message also found a number written with a decimal comma.
+
+`tokens` says what each text means. Its names are the texts as they are
+written in the file. Its values are labels:
+
+- `"missing"`, `"notDetected"`, `"belowLOD"`
+- `"belowLOQ"`, `"aboveLOQ"`
+
+The part "What you get back" explains each label.
+
+Only the laboratory knows what its texts mean. Ask for its key, or look in
+its description of the method. The list below is for this invented file.
+
+```{r tokens}
+tok <- readTable(
+    "T1_nondetect_tokens.csv", samplesIn = "columns", steps = character(),
+    headerRows = 2, sampleIdRow = 1, sampleInfoRows = c(group = 2),
+    featureId = 1, values = 2:9, qcLabel = "QC",
+    tokens = c(
+        "N/A" = "missing", "---" = "missing", "TAG" = "missing",
+        "-1" = "missing",
+        "#N/A" = "notDetected", "ND" = "notDetected", "n.d." = "notDetected",
+        "No Peak" = "notDetected", "N/F" = "notDetected",
+        "<LOD" = "belowLOD", "< LOD" = "belowLOD",
+        "<LLOQ" = "belowLOQ", "BLQ" = "belowLOQ",
+        ">ULOQ" = "aboveLOQ"
+    ),
+    missingAs = "zero", decimal = ","
+)
+```
+
+- `qcLabel = "QC"` says that the group label "QC" marks the pooled QC
+  samples. Every other sample is a study sample.
+- `decimal = ","` reads numbers written with a decimal comma. A cell that
+  holds a point is then not a number.
+- The file also writes `-1` where a value is missing. A negative number is
+  a number, so the list above does not show it. With `missingAs = "zero"`,
+  the reader keeps it as a measured value of `-1`, without a word. Declare
+  such a code in `tokens`, as here, with the label it stands for.
+  `missingAs = "nonPositive"` is no substitute: it would record the cell
+  as not detected, and every real negative value too.
+- An Excel error cell holds a code such as `#N/A` or `#DIV/0!`. The reader
+  reads it as that text, and it needs a declaration like any other text.
+  If the workbook does not say where an error cell is, the reader stops.
+  It then asks you to save the workbook again in a spreadsheet program, or
+  to save the sheet as CSV.
+
+### Text files: separator, encoding and quotes
+
+A text file separates its fields with one character, its *separator*.
+Without `sep`, the reader takes it from the file's extension: a comma for
+`.csv`, a tab for `.tsv` and `.txt`. Excel on a German system saves "CSV"
+with semicolons and decimal commas, often in the encoding
+`"windows-1252"`. When the separator of the extension does not fit and
+another one does, the reader stops and names that character:
+
+```{r separator, error = TRUE}
+semicolons <- file.path(tempdir(), "semicolons.csv")
+writeLines(c(
+    "compound;S1;S2;S3",
+    "Alanine;120,5;98,1;143,0",
+    "Citrate;35,2;40,0;38,1"
+), semicolons)
+
+readTable(
+    semicolons, samplesIn = "columns", steps = character(),
+    featureId = 1, values = 2:4
+)
+bySemicolon <- readTable(
+    semicolons, samplesIn = "columns", steps = character(),
+    featureId = 1, values = 2:4, sep = ";", decimal = ","
+)
+SummarizedExperiment::assay(bySemicolon, "raw")
+```
+
+With `sep = ";"` and `decimal = ","` declared, the same file reads.
+
+A text file stores its letters as bytes, in an *encoding*. The reader
+expects UTF-8. A CSV file saved by a spreadsheet program on Windows often
+uses another encoding, such as `"windows-1252"`. A letter such as é or µ
+in such a file stops the reader, and the message names the line. Declare
+the encoding with `encoding = "windows-1252"`. A double quote that does
+not enclose a whole field also stops the reader, with its line.
+`quote = ""` declares a file that uses no quotes at all.
+
+Every line of the table must hold the same number of fields, counted to
+the end of the line, empty fields included. The header line may differ
+only by empty fields at its end, and no line may hold a value beyond the
+header's last field. A thousands comma or a comma in a name that is not in
+quotes adds a field, and a lost field takes one away. When a line holds
+another number of fields than the others, the reader stops and names it.
+Lines that end in different numbers of separators stop too: open the file
+in a spreadsheet program and save it again, and it writes every line with
+the same number of fields.
+
+The count sees only the number of fields. A line whose mistakes leave that
+number unchanged is read as it stands, and its values land in other
+columns. Examples are a lost field together with a thousands comma that is
+not in quotes, or a lost field and an added empty field at the end of the
+line. Header rows may be shorter than the lines below them, so a header row
+of sample information that lost a field is read as it stands too: it then
+gives its entries to other samples. Look at the sample information the
+reader returns (`colData()`, in the next section) before you go on.
+
+Without `range`, when every line below the header rows holds a value
+beyond the header's last field, the reader stops and names the possible
+causes, and picks none. The first line of the table may be a title or a
+note above it: then `range` names where the table starts. When the lines
+below share one number of fields and a data line remains, the message
+gives an example `range`. It also shows the first cells of each line that
+would then be a header row, so that you can check that they are all headings. Or
+the header lacks headings: a table that R's `write.table()` writes with
+row names has no heading over them. Or the separator stands inside fields
+that are not quoted, such as a thousands comma in a number. The message
+says how many fields the lines below hold beyond the header's last field,
+not how many headings are missing.
+
+## What you get back
+
+`readTable()` returns a `MastroExperiment`, the object that every MastroLab
+function takes. It holds the values, a description of each metabolite and
+of each sample, and a record of what each value was.
+
+```{r object}
+x
+```
+
+The values sit in a *layer* called "raw". Each later processing step adds
+a layer of its own and leaves this one as it is.
+
+```{r descriptions}
+SummarizedExperiment::rowData(x)
+SummarizedExperiment::colData(x)
+```
+
+`rowData()` describes the metabolites, under the names of their header
+cells. `colData()` describes the samples: the names from the first header
+row, and the roles from `sampleData`.
+
+### The record of what each value was
+
+`valueStatus()` gives one label for each value. So every gap says why it
+is there.
+
+```{r record}
+valueStatus(x)
+```
+
+Every value gets one of the labels below. The *limit of detection* (LOD)
+is the smallest amount the method can tell apart from no signal. The
+*limits of quantification* (LOQ) bound the range in which it measures an
+amount with the stated accuracy.
+
+| Label | What the table said | The value | Counted as detected by `qcMetrics()` |
+|---|---|---|---|
+| `measured` | a number | the number | when it is above zero |
+| `notDetected` | no signal, no peak, not found; a zero, with `missingAs = "zero"` | a gap | no |
+| `belowLOD` | below the limit of detection | a gap | no, unless you add it |
+| `belowLOQ` | above the limit of detection, below the lower limit of quantification | a gap | yes, unless you leave it out |
+| `aboveLOQ` | above the upper limit of quantification | a gap | yes, unless you leave it out |
+| `missing` | nothing: an empty cell or `NA`; a text declared `"missing"`; in a table with one row per value, a metabolite and sample that never occur together | a gap | no |
+
+The last column shows what `qcMetrics()` does by default. Its argument
+`detectedStates` changes which labels count. The file
+`T1_nondetect_tokens.csv` uses every label:
+
+```{r record-tokens}
+table(valueStatus(tok))
+```
+
+Take the cell that the file wrote as `>ULOQ`:
+
+```{r above-loq}
+valueStatus(tok)["Peltonate", "S04"]
+SummarizedExperiment::assay(tok, "raw")["Peltonate", "S04"]
+```
+
+Its value is a gap. The record keeps what the file said about it. No later
+step changes the record: it describes the values as they were read.
+
+## Other tables
+
+### A sheet with several tables
+
+Each call reads one table. A table further down the sheet "Data" holds
+peak areas divided by the area of the internal standard, that is,
+normalized values. An internal standard is a compound added in the same
+amount to every sample. The table's first column holds a class, a group of
+similar compounds, and the table has no blank.
+
+```{r third-table}
+normed <- readTable(
+    "L8_facility_like.xlsx", sheet = "Data", range = "B32:K41",
+    headerRows = 2, sampleIdRow = 2, sampleInfoRows = c(name = 1),
+    samplesIn = "columns", featureId = "Compound",
+    annotation = c("Class", "RT from", "RT to", "RT", "Mass [Da]"),
+    values = 7:10, missingAs = "zero",
+    steps = "normalized"
+)
+```
+
+`steps = "normalized"` records that these values were normalized before
+you got them. MastroLab then warns before it normalizes them a second
+time.
+
+### Merged headings
+
+```{r merged-sheet, include = FALSE}
+mergedSheet <- sheetCells("M1_merged_headings.xlsx")
+merges <- mergedRanges("M1_merged_headings.xlsx")
+spanned <- function(ref) {
+    ends <- lapply(strsplit(ref, ":")[[1L]], a1Cell)
+    c(
+        rows = ends[[2L]][["row"]] - ends[[1L]][["row"]] + 1,
+        cols = ends[[2L]][["col"]] - ends[[1L]][["col"]] + 1
+    )
+}
+```
+
+In a sheet put together by hand, one heading often spans several cells.
+Such a heading is a *merged* cell. The invented sheet in
+`M1_merged_headings.xlsx` has `r inWords(length(merges))`: "Compound"
+spans `r inWords(spanned(merges[1])[["rows"]])` header rows, and
+"Retention time [min]" spans `r inWords(spanned(merges[2])[["cols"]])`
+columns. The figure below draws each merged cell as one cell.
+
+```{r merged-figure, echo = FALSE, fig.width = 9, fig.height = 2.9, fig.cap = "The sheet of \"M1_merged_headings.xlsx\". Merged headings are drawn as one cell. The last value column, a blank, has a name in the first header row and no code in the second.", fig.alt = "A grid of spreadsheet cells. Compound spans both header rows. Retention time [min] spans the columns labeled from, to and peak. Mass stands over [Da]. The value columns follow, each with a name and a code, except the last, named Blank, which has no code."}
+drawSheet(
+    mergedSheet, rows = seq_len(nrow(mergedSheet)),
+    cols = seq_len(ncol(mergedSheet)),
+    table = c(
+        top = 1, left = 1, bottom = nrow(mergedSheet),
+        right = ncol(mergedSheet)
+    ),
+    headerRows = 2,
+    roles = list(
+        "featureId" = 1, "annotation" = 2:5, "values" = 6:9,
+        "values: a blank without a code" = 10
+    ),
+    merges = merges
+)
+```
+
+The last value column is a blank. It has a name in the first header row,
+but no code in the second.
+
+```{r merged-stop, error = TRUE}
+merged <- readTable(
+    "M1_merged_headings.xlsx", samplesIn = "columns", steps = character(),
+    headerRows = 2, sampleInfoRows = c(name = 1),
+    featureId = "Compound", annotation = 2:5, values = 6:10,
+    missingAs = "zero"
+)
+```
+
+The call leaves out `sampleIdRow`, so the sample IDs come from the last
+header row, the second. The blank has none there. The message offers ways
+out. The last one keeps the column: a named element of `values` gives that
+column its ID.
+
+```{r merged}
+merged <- readTable(
+    "M1_merged_headings.xlsx", samplesIn = "columns", steps = character(),
+    headerRows = 2, sampleInfoRows = c(name = 1),
+    featureId = "Compound", annotation = 2:5,
+    values = list(6:9, Blank = 10),
+    missingAs = "zero"
+)
+names(SummarizedExperiment::rowData(merged))
+colnames(merged)
+```
+
+A merged heading names every column it spans, joined to the text below it.
+
+A text file has no merged cells. If you save such a sheet as CSV, the
+heading stays in its first column only, and the columns get other names.
+
+### One row per sample
+
+Some tables have one row per sample and one column per metabolite. The code
+below writes a small table of this kind to a temporary file and reads it.
+
+```{r rows}
+rowsFile <- file.path(tempdir(), "samples-in-rows.csv")
+writeLines(c(
+    "sample,type,Alanine,Citrate,Lactate",
+    "S1,Sample,120.5,35.2,ND",
+    "S2,Sample,98.1,40.0,51.3",
+    "S3,Sample,143.0,ND,47.9",
+    "QC1,QC,110.2,38.1,49.5"
+), rowsFile)
+
+bySample <- readTable(
+    rowsFile, samplesIn = "rows", steps = character(),
+    sampleId = "sample", sampleInfo = c(sampleType = "type"),
+    values = 3:5, roleLabels = c(Sample = "study", QC = "pooledQC"),
+    tokens = c(ND = "notDetected")
+)
+SummarizedExperiment::assay(bySample, "raw")
+```
+
+`sampleId` names the column of sample IDs. `sampleInfo` names the columns
+that describe the samples; here the column "type" is kept as `sampleType`.
+`roleLabels` says which role each of its labels stands for. The value
+columns take their header text as the name of the metabolite.
+
+### One row per value
+
+A *long* table has one row for each value. Each row names a metabolite, a
+sample and the value.
+
+```{r long}
+longFile <- file.path(tempdir(), "one-row-per-value.csv")
+writeLines(c(
+    "Compound,Class,Sample,Area",
+    "Alanine,Amino acid,S1,120.5",
+    "Alanine,Amino acid,S2,98.1",
+    "Alanine,Amino acid,S3,143.0",
+    "Citrate,Organic acid,S1,35.2",
+    "Citrate,Organic acid,S2,N/F",
+    "Citrate,Organic acid,S3,38.0",
+    "Lactate,Organic acid,S1,49.5",
+    "Lactate,Organic acid,S3,47.9"
+), longFile)
+
+byValue <- readTable(
+    longFile, samplesIn = "long", steps = character(),
+    long = c(feature = "Compound", sample = "Sample", value = "Area"),
+    annotation = "Class", tokens = c("N/F" = "notDetected")
+)
+valueStatus(byValue)
+```
+
+`long` names the columns of the metabolite, the sample and the value. A
+column that describes the metabolite, such as "Class", must hold the same
+text in every row of that metabolite. A metabolite and a sample that do not
+occur together get the label `missing`.
+
+The last note lists what the reader assumed because the call did not
+declare it, such as the roles of the samples. It also says how to declare
+each.
+
+## What comes next
+
+`qcMetrics()` measures each feature and each sample, and flags those that
+fail a quality rule; it changes no value.
+
+```{r qc-metrics}
+tok <- qcMetrics(tok)
+```
+
+The first note says that this file has too few pooled QCs for the rules
+that compare them, so those rules are left out. The message then says how
+detection was judged, and which recorded gaps counted as detected. Here the
+`>ULOQ` cell counts, so Peltonate is detected in
+`r signif(100 * SummarizedExperiment::rowData(tok)["Peltonate", "studyDetectionRate"], 3)`%
+of the study samples.
+
+## What `readTable()` does not do
+
+- It does not guess. You declare every column and the meaning of every
+  text. You declare the sheet when the workbook has more than one, and the
+  rectangle when the sheet holds more than the table. Roles are not guessed
+  either:
+  without them, every sample is a study sample, and the reader's last note
+  says so.
+- It does not read `.xls` files, the older Excel format. It stops and asks
+  you to save the sheet as `.xlsx` or as CSV.
+- It does not compute formulas. It reads the value that Excel stored with
+  each formula. A workbook written by a program that stores no such values
+  gives empty cells, and a warning names those cells of the table.
+- It does not read colors. A status that a cell shows only by its color
+  is lost; write it as a text in the cell.
+- It cannot keep a mark that the table puts in another column. A table may
+  give a number and mark it in the next column, for example as below a
+  limit. With that column in `drop`, the number is read as a measured
+  value. Handle such values yourself. A text such as `<LOD` in the value
+  cell itself is read, and `tokens` declares it.
+- It does not read the special layouts of instrument makers' software or
+  of commercial test kits. One such layout puts a status column beside
+  each value column.
+- It does not set internal standards apart. A row such as "Fictivudine
+  (IS)" is read as a metabolite.
+- It does not split names or merge spellings. "Drabidine (pos.)" keeps its
+  ion mode in its name. The classes "Amino acid like" and "Amino-acid
+  like" stay different classes.
+- It does not convert units, and it gives columns no standard names. A
+  column keeps the text of its header cells, unless a named element renames
+  it, for example `annotation = list(mass = "Mass [Da]")`.
+- It does not join metabolite information from another sheet. Sample
+  information from another table comes in with `sampleData`.
+- A table with one row per sample, and a long table, may have a single
+  header row only.
+
+## If your table fits none of this
+
+You can cut the table into parts yourself and give them to
+`MastroExperiment()`:
+
+- a matrix of values, with the features in rows and the samples in columns;
+- a table that describes the features, one row per feature (`rowData`);
+- a table that describes the samples, one row per sample, in the order of
+  the matrix columns (`colData`).
+
+Every row name and every column name must be unique.
+
+```{r by-hand}
+valueFile <- file.path(tempdir(), "values-by-hand.csv")
+writeLines(c(
+    "metabolite,S1,S2,QC1",
+    "Alanine,120.5,98.1,110.2",
+    "Citrate,35.2,,38.1"
+), valueFile)
+
+valueTable <- read.csv(valueFile, check.names = FALSE)
+values <- as.matrix(valueTable[, -1])
+rownames(values) <- valueTable$metabolite
+sampleSheet <- data.frame(
+    sampleType = c("study", "study", "pooledQC"),
+    row.names = colnames(values)
+)
+byHand <- MastroExperiment(values, colData = sampleSheet)
+byHand
+```
+
+`MastroExperiment()` checks text cells too. An empty cell, `NA` or `NaN` is
+a gap, and a number written as text is that number. Any other text stops
+it, with the list of texts. It has no `tokens`, so turn such texts into
+numbers or `NA` first, or read the file with `readTable()`.
+
+Unlike `readTable()`, `MastroExperiment()` does not stop on zeros: without
+`missingAs`, a zero is a measured value. Give `missingAs = "zero"` if a
+zero means not detected.
+
+The table of samples may also hold the columns `batch`, `injectionOrder`
+and `dilutionFactor`. So may `sampleData` in `readTable()`.
+`dilutionFactor` is the relative amount of sample injected, not the fold
+dilution: for a fold dilution, enter `1 / fold`. See "Dilution QC" in the
+[glossary](glossary.html).
+
+## Where next
+
+- What each sample column makes possible, and designs without pooled QCs:
+  [Preparing your data](preparing-your-data.html).
+- Files from MS-DIAL, MZmine or MetaboAnalyst, and the quality control that
+  follows the import: [Import and quality control](import-and-qc.html).
+- The whole analysis, from here to a Methods text:
+  [Getting started](getting-started.html).
+
+## Session info
+
+```{r session-info}
+sessionInfo()
+```

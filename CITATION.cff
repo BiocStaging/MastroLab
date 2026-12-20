@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: "MastroLab: Quality Control, Processing and Statistics for Metabolomics"
+authors:
+  - family-names: "Helal"
+    given-names: "Moutaz"
+    orcid: "https://orcid.org/0000-0002-9561-1669"
+version: "0.99.0"
+license: MIT
+repository-code: "https://github.com/moutazhelal/MastroLab"
+url: "https://moutazhelal.github.io/MastroLab/"

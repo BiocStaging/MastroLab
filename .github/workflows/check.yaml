@@ -1,0 +1,172 @@
+name: R CMD check and BiocCheck
+
+on:
+  push:
+    branches: [main, devel]
+  pull_request:
+    branches: [main, devel]
+  workflow_dispatch:
+    inputs:
+      full_matrix:
+        description: "Run macOS, Windows, and Bioconductor devel matrix"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  r-cmd-check-linux:
+    name: R CMD check & BiocCheck (Linux, Bioc release)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: r-lib/actions/setup-pandoc@v2
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: release
+          use-public-rspm: true
+
+      - name: Use the current Bioconductor release
+        shell: Rscript {0}
+        run: |
+          cfg <- readLines("https://bioconductor.org/config.yaml", warn = FALSE)
+          line <- grep("^release_version:", cfg, value = TRUE)[1L]
+          ver <- sub('^[^"]*"([^"]+)".*$', "\\1", line)
+          if (is.na(ver) || !grepl("^[0-9]+\\.[0-9]+$", ver)) {
+              stop("Could not resolve the Bioconductor release version")
+          }
+          cat(sprintf("R: %s\nBioconductor release: %s\n", R.version.string, ver))
+          cat(paste0("R_BIOC_VERSION=", ver, "\n"), file = Sys.getenv("GITHUB_ENV"), append = TRUE)
+
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          extra-packages: |
+            any::rcmdcheck
+            bioc::BiocCheck
+            roxygen2@8.1.1
+            any::lintr
+            any::cyclocomp
+            any::covr
+            any::pkgdown
+          needs: check
+
+      - name: Check generated files, lintr, pkgdown, and coverage
+        shell: Rscript {0}
+        run: |
+          roxygen2::roxygenise()
+          changed <- system2(
+              "git",
+              c(
+                  "status", "--porcelain", "--",
+                  "DESCRIPTION", "NAMESPACE", "man", ":!man/figures"
+              ),
+              stdout = TRUE
+          )
+          if (length(changed) > 0) {
+              cat("Generated files out of date:\n", paste(changed, collapse = "\n"), "\n")
+              stop("Run roxygen2::roxygenise() before committing.")
+          }
+          install.packages(".", repos = NULL, type = "source")
+          pkgload::load_all(quiet = TRUE)
+          lints <- lintr::lint_package()
+          if (length(lints) > 0) {
+              print(lints)
+              stop("lintr found style or readability issues.")
+          }
+          pkgdown::check_pkgdown()
+          cov <- covr::package_coverage()
+          pct <- covr::percent_coverage(cov)
+          cat(sprintf("Test coverage: %.1f%%\n", pct))
+
+      - name: Run R CMD check
+        shell: Rscript {0}
+        run: |
+          rcmdcheck::rcmdcheck(
+              args = c("--no-manual", "--as-cran"),
+              error_on = "warning",
+              check_dir = "check"
+          )
+
+      - name: Run BiocCheck
+        shell: Rscript {0}
+        run: |
+          tarball <- pkgbuild::build(vignettes = TRUE)
+          on.exit(unlink(tarball), add = TRUE)
+          BiocCheck::BiocCheck(
+              tarball,
+              `new-package` = TRUE,
+              `no-check-CRAN` = TRUE,
+              `no-check-bioc-help` = TRUE,
+              `quit-with-status` = TRUE
+          )
+
+  cross-platform-matrix:
+    name: Cross-OS & Bioc devel (${{ matrix.config.os }}, Bioc ${{ matrix.config.bioc }})
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.full_matrix == true }}
+    runs-on: ${{ matrix.config.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        config:
+          - { os: ubuntu-latest, r: devel, bioc: devel }
+          - { os: macos-latest, r: release, bioc: release }
+          - { os: windows-latest, r: release, bioc: release }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: r-lib/actions/setup-pandoc@v2
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: ${{ matrix.config.r }}
+          use-public-rspm: true
+
+      - name: Resolve Bioconductor version
+        shell: Rscript {0}
+        env:
+          BIOC_CHANNEL: ${{ matrix.config.bioc }}
+        run: |
+          cfg <- readLines("https://bioconductor.org/config.yaml", warn = FALSE)
+          key <- if (identical(Sys.getenv("BIOC_CHANNEL"), "devel")) {
+              "devel_version"
+          } else {
+              "release_version"
+          }
+          line <- grep(paste0("^", key, ":"), cfg, value = TRUE)[1L]
+          ver <- sub('^[^"]*"([^"]+)".*$', "\\1", line)
+          if (is.na(ver) || !grepl("^[0-9]+\\.[0-9]+$", ver)) {
+              stop("Could not resolve Bioconductor version for ", key)
+          }
+          cat(sprintf("R: %s\nBioconductor (%s): %s\n", R.version.string, key, ver))
+          cat(paste0("R_BIOC_VERSION=", ver, "\n"), file = Sys.getenv("GITHUB_ENV"), append = TRUE)
+
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          extra-packages: any::rcmdcheck
+          needs: check
+
+      - name: Run R CMD check
+        shell: Rscript {0}
+        run: |
+          bioc_ver <- if (requireNamespace("BiocVersion", quietly = TRUE)) {
+              as.character(utils::packageVersion("BiocVersion"))
+          } else {
+              NA_character_
+          }
+          cat(sprintf(
+              "R: %s | R_BIOC_VERSION=%s | BiocVersion=%s\n",
+              R.version.string, Sys.getenv("R_BIOC_VERSION"), bioc_ver
+          ))
+          rcmdcheck::rcmdcheck(
+              args = c("--no-manual", "--as-cran"),
+              error_on = "warning",
+              check_dir = "check"
+          )

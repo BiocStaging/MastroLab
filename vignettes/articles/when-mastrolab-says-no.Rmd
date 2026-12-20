@@ -1,0 +1,174 @@
+---
+title: "When MastroLab says no"
+output: BiocStyle::html_document
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+    collapse = TRUE,
+    comment = "#>"
+)
+```
+
+## What you will have at the end
+
+You will know that when MastroLab refuses to run a step, its message says
+what happened, why, and what to do next. You will have read seven refusals
+that new users meet, and you will know the condition classes that your own
+code can react to.
+
+## 1. Two data sets to refuse
+
+The refusals below are real: each chunk runs the code and prints the message
+it stops with. The example data come in two designs, with and without pooled
+QC samples.
+
+```{r data}
+suppressPackageStartupMessages(library(MastroLab))
+
+ex <- exampleData()
+noQC <- exampleData(includeQCs = FALSE)
+```
+
+Read a message from the top. The line after `!` says what happened. A line
+after `✖` says why it matters. Lines after `ℹ` say what to do or what is
+there, often as code you can copy, or where to read more. Every message of
+the package is meant to answer those three questions: what happened, why it
+matters, and what to do.
+
+## 2. A contrast that is not declared, or a name that is not there
+
+```{r contrast, error = TRUE}
+testContrast(ex, group = "group", verbose = FALSE)
+
+testContrast(
+    ex, group = "group", contrast = c("treated", "placebo"), verbose = FALSE
+)
+
+testContrast(
+    ex, group = "treatment", contrast = c("treated", "control"),
+    verbose = FALSE
+)
+```
+
+MastroLab does not guess which group is the reference: you name both groups,
+numerator first, and the first message shows how
+(`contrast = c(numerator, denominator)`, with the groups it found). The other
+two list what is there, the levels of `group` and the columns of the sample
+table: use one of those names, spelled as listed.
+
+## 3. A correction that needs pooled QCs
+
+```{r drift, error = TRUE}
+correctDrift(noQC, method = "loess", verbose = FALSE)
+
+listMethods("drift", noQC)[, c("id", "available", "reason")]
+```
+
+The reason is in the data: this design has no pooled QCs, and the method
+needs a minimum number in each batch, which the message states. The message
+points to the method card, `methodInfo("loess")`, and to
+`listMethods("drift", x)`, run in the second half of the chunk. Under the
+default pooled-QC fit, no drift correction is available here, only `"none"`,
+and each method names the pooled QCs it needs per batch (for QC-free runs, only
+`method = "linear"` with explicit `fitOn = "study"` is allowed; see
+[Two groups, no pooled QCs](two-groups-without-qcs.html)). Pooled QCs are added
+when the samples are run; [Preparing your data](preparing-your-data.html) says
+what each kind of QC sample makes possible.
+
+## 4. Linear values where a method needs log values
+
+```{r combat, error = TRUE}
+correctBatch(ex, method = "combat", verbose = FALSE)
+
+logged <- transformValues(ex, method = "log", verbose = FALSE)
+correctBatch(logged, method = "combat", verbose = FALSE)
+```
+
+The `"raw"` layer holds linear values, and ComBat assumes log-transformed
+values: the first message says to transform to a log scale first. The second
+half of the chunk does that, and meets the next refusal. ComBat also needs
+complete data (`?correctBatch`, "What it needs"), and this layer has missing
+values. Impute them before the batch correction; how to choose an imputation
+is in [Missing values](missing-values.html).
+
+## 5. Steps in an order the package refuses
+
+```{r order, error = TRUE}
+scaled <- scaleFeatures(logged, method = "pareto", verbose = FALSE)
+normalizeSamples(scaled, method = "pqn", verbose = FALSE)
+```
+
+Scaling centers each feature around zero, and normalization needs
+intensities. The message gives two ways out: scale last, or point the step at
+an unscaled layer with `from` (`layers(scaled)` lists the layers). Each method
+card (`methodInfo()`) lists the input scale and step order that method accepts,
+and incompatible sequences such as transforming or scaling twice or applying
+intensity-based steps after scaling are refused. `allowInvalidOrder = TRUE`
+forces one, for example to reproduce a published pipeline, and every result
+after it is flagged.
+
+## 6. The class of a refusal
+
+Every refusal has a condition class. `tryCatch()` catches the error, and
+`class()` names it; the first two classes of each refusal above:
+
+```{r classes}
+refusalClass <- function(expr) {
+    tryCatch(
+        {
+            expr
+            c("no refusal", "")
+        },
+        error = function(e) class(e)[1:2]
+    )
+}
+rbind(
+    contrast = refusalClass(testContrast(ex, group = "group")),
+    level = refusalClass(testContrast(
+        ex, group = "group", contrast = c("treated", "placebo")
+    )),
+    column = refusalClass(testContrast(
+        ex, group = "treatment", contrast = c("treated", "control")
+    )),
+    pooledQCs = refusalClass(correctDrift(noQC, method = "loess")),
+    logValues = refusalClass(correctBatch(ex, method = "combat")),
+    missingValues = refusalClass(correctBatch(logged, method = "combat")),
+    order = refusalClass(normalizeSamples(scaled, method = "pqn"))
+)
+```
+
+The first class names the family of the refusal; the second,
+`mastro_error`, is shared by all of them. Every function of the package
+refuses with the same families. Every method card lists those a method can
+raise, under "Messages you may see" (for example `methodInfo("pqn")`); the
+condition families are:
+
+| Class | When | On this page |
+|---|---|---|
+| `mastro_error_input` | An argument or the object is wrong | step 2 |
+| `mastro_error_requirement` | Required QCs, batches, standards or columns are absent | step 3 |
+| `mastro_error_assumption` | A numerical check before the run failed | step 4 |
+| `mastro_error_order` | The input layer's scale or the order of steps breaks the method's rules | steps 4 and 5 |
+| `mastro_error_backend` | An optional package is missing, or another package failed | |
+| `mastro_warning_*` | Warnings, in the same families and one more, `mastro_warning_internalStandards` (internal standards that need attention); the warnings of the quality-control, processing and analysis steps are recorded in `provenance(x)` | |
+
+In your own code, `tryCatch(..., mastro_error_requirement = function(e) ...)`
+reacts to one family, and `mastro_error` to any refusal of the package.
+
+## Where next
+
+- [Two groups, no pooled QCs](two-groups-without-qcs.html): an analysis
+  that fits a design without pooled QCs.
+- [Preparing your data](preparing-your-data.html): what each kind of
+  sample and column makes possible, and `checkData()` to see it before
+  running anything.
+- [How MastroLab works](how-mastrolab-works.html): layers and their
+  scales, and the checks that run before a method.
+- `?listMethods` and `?methodInfo`: which methods your data allow, and why.
+
+## Session info
+
+```{r session-info}
+sessionInfo()
+```

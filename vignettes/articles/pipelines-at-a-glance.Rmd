@@ -1,0 +1,378 @@
+---
+title: "Pipelines at a glance: matching workflows to study designs"
+output: BiocStyle::html_document
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+    collapse = TRUE,
+    comment = "#>"
+)
+```
+
+## What you will learn
+
+No single metabolomics preprocessing pipeline fits every analytical platform or
+cohort layout (Dieterle et al., 2006; Broadhurst et al., 2018; Low et al.,
+2024). This tutorial provides a decision map and runnable recipe catalog
+matching six common study designs to their MastroLab function sequences and the
+in-depth tutorials that explain each step.
+
+| Study design | Key metadata available | Recommended MastroLab sequence | Detailed tutorial |
+|---|---|---|---|
+| **1. Untargeted LC-MS with pooled QCs** | `sampleType` (`pooledQC`, `processBlank`), `injectionOrder` | `assessDrift -> correctDrift -> qcMetrics(from = "driftCorrected") -> filterFeatures -> pretreat(pqn/mdfc + log) -> testContrast -> assessRobustness` | [Import and quality control](import-and-qc.html), [Choosing processing methods with evidence](choosing-methods-with-evidence.html) |
+| **2. Multi-batch cohort (`>= 2` batches)** | `batch`, `injectionOrder`, `pooledQC` (`>= 5`/batch) | `assessDrift -> correctDrift -> assessBatch (numbers only) -> correctBatch("batchRatio") -> qcMetrics(from = "batchCorrected") -> filterFeatures -> pretreat(from = "driftCorrected") -> testContrast(covariates = "batch")` (and `"batchCorrected"` for unified PCA/PLS-DA) | [Drift and batch correction](drift-and-batch-correction.html) |
+| **3. Targeted / lipidomics with internal standards** | `altExp(x, "internal_standards")`, `ionMode` / `lipidClass` | `qcMetrics -> normalizeSamples("nomis" / "bmis" / "lipidClassIS") -> transformValues("log") -> testContrast` | [Preparing your data](preparing-your-data.html), [Method reference](method-reference.html) |
+| **4. Biofluid / tissue with measured dilution factor** | `colData(x)$osmolality` (or `creatinine`, `tissueWeight`) | `assessNormalization(measuredFactor = "osmolality") -> normalizeSamples("measuredFactor") -> transformValues("log") -> testContrast` | [Choosing processing methods with evidence](choosing-methods-with-evidence.html) |
+| **5. Study without QCs or internal standards** | Study samples + `group` only | `checkData -> filterFeatures(useQCFlags = FALSE) -> pretreat(mdfc/pqn + log) -> testContrast -> assessRobustness` (impute only for PCA/PLS-DA) | [Preparing your data](preparing-your-data.html), [Missing values](missing-values.html) |
+| **6. Compositional / NMR spectral bins** | Constant-sum or closed intensity profiles | `transformValues("clr")` (or `normalizeSamples("pqn") + scaleFeatures("pareto")`) `-> fitPCA / fitOPLSDA` | [Validated multivariate models](validated-multivariate-models.html) |
+
+## Before you start
+
+Run `checkData(x)` on your imported `MastroExperiment` whenever you are unsure
+which category your dataset falls into: it inventories your sample roles,
+batches, injection order, internal standards, and measured factors.
+
+## The pipeline
+
+```
+checkData(x) -> pick recipe matching your experimental design
+    -> (with pooled QCs: assessDrift() -> correctDrift()
+        -> qcMetrics(from = "driftCorrected") -> filterFeatures())
+    -> assess* (benchmark candidates) -> mastroPipeline() -> pretreat()
+    -> testContrast() / fitPCA() / fitPLSDA() -> assessRobustness() -> methodsText()
+```
+
+## The data
+
+We use `exampleData()` and small `simulateMetabolomics()` cohorts to execute
+each of the six study-design recipes end to end. For `exampleData()`, we assess
+and correct signal drift first, then compute QC metrics and filter features on
+`"driftCorrected"`. On `exampleData()`, `assessDrift()` suggests `"none"`
+(when `suggested()` returns `NA` on another study, this tutorial applies
+`"loess"` as a stated default, not tested on those data; see
+[Drift and batch correction](drift-and-batch-correction.html)):
+
+```{r load-pkg}
+library(MastroLab)
+
+exBase <- exampleData()
+exBase <- assessDrift(
+    exBase, candidates = c("none", "loess"),
+    seed = 1L, verbose = FALSE
+)
+driftMethod <- suggested(exBase, "assessDrift")
+if (is.na(driftMethod)) driftMethod <- "loess"
+exBase <- correctDrift(exBase, method = driftMethod, verbose = FALSE)
+exBase <- qcMetrics(exBase, from = "driftCorrected", verbose = FALSE)
+exBase <- filterFeatures(exBase, verbose = FALSE)
+```
+
+## Step by step
+
+### Recipe 1: Untargeted LC-MS with pooled QCs and blanks
+
+When pooled QCs span the analytical run alongside blanks, assess and correct
+within-batch drift first (`assessDrift()` and `correctDrift()`). Next, judge
+and filter noisy or blank-contaminated peaks on `"driftCorrected"` with
+`qcMetrics(from = "driftCorrected")` and `filterFeatures()`. Then normalize
+dilution (`pqn` or `mdfc`), log-transform, test declared contrasts, and check
+multiverse stability:
+
+```{r recipe-untargeted}
+pipe1 <- mastroPipeline(
+    normalizeSamples = list(method = "pqn", reference = "pooledQC"),
+    transformValues = "log"
+)
+ex1 <- suppressWarnings(pretreat(exBase, pipe1, verbose = FALSE))
+ex1 <- suppressWarnings(testContrast(
+    ex1, group = "group", contrast = c("treated", "control"), verbose = FALSE
+))
+head(results(ex1, "treated_vs_control")[, c("log2FC", "pValue", "adjPValue")], 3)
+```
+
+The contrast is tested on the transformed, unimputed values as measured;
+imputation is applied only where a downstream step requires a complete matrix
+(such as PLS-DA, OPLS-DA, or the CLR workflow in Recipe 6), while `fitPCA()`
+handles missing values via NIPALS and scales internally unless you pass a
+pre-scaled layer (and `fitPLSDA()`/`fitOPLSDA()` scale inside
+cross-validation folds by default).
+On `exampleData()` the drift suggestion is `"none"`: both halves of the 10,000
+resamples agree on `"none"`, and the summary reports that the comparison does
+not show LOESS improving on `"none"` beyond the margin. `correctDrift()` therefore leaves the values
+unchanged in `"driftCorrected"`, and QC filtering and downstream steps start
+from that layer. The recipe stays the
+same when the assessment suggests a correction: `correctDrift()` applies it
+before QC filtering.
+
+### Recipe 2: Multi-batch LC-MS cohort
+
+For differential abundance across multiple batches, start with within-batch
+drift assessment (`assessDrift()`). Here `"linear"` scored best on held-out QC
+RSD, yet `"none"` stayed inside the bootstrap top group so the comparison could
+not separate the candidates and `suggested(simBatch, "assessDrift")` returns
+`NA`. Rather than applying the best-scoring candidate when the check declined
+to trust that separation, this recipe falls back to `"loess"` as a stated
+default (not tested on these data), while still reading
+`results(simBatch, "assessDrift")$summary` and inspecting
+`plotRunOrder(simBatch)`.
+
+Next, inspect inter-batch diagnostics with `assessBatch()`, which shows
+held-out QC numbers only and names no method (`suggested()` returns `NA`);
+`combat` appears with `NA` scores here because ComBat requires a complete
+log-transformed layer (`scale = "log"`, no missing values) and is therefore
+skipped on the linear `"driftCorrected"` layer (and would also require
+imputation before running on a log layer with missing values). Align batches
+with
+`correctBatch(method = "batchRatio")` before computing QC metrics
+(`qcMetrics(from = "batchCorrected")`) and filtering features so batch offsets
+do not inflate run-wide QC RSD flags.
+
+For differential abundance
+testing, pretreat from the unadjusted `"driftCorrected"` layer and include
+`covariates = "batch"` inside `testContrast()` so the linear model accounts for
+the degrees of freedom spent on batch rather than hiding them via matrix
+pre-correction (Nygaard et al., 2016), keeping `"batchCorrected"` for unified
+cross-batch ordination (`fitPCA()`):
+
+```{r recipe-multibatch, fig.alt = "Run-order signal trajectory across batches for the multi-batch cohort."}
+simBatch <- simulateMetabolomics(
+    nFeatures = 200L, nSamplesPerGroup = 10L, nBatches = 2L,
+    qcEvery = 3L, seed = 102L
+)
+simBatch <- assessDrift(
+    simBatch, candidates = c("none", "linear", "loess"),
+    seed = 2L, verbose = FALSE
+)
+driftMethod <- suggested(simBatch, "assessDrift")
+driftMethod
+results(simBatch, "assessDrift")$summary
+plotRunOrder(qcMetrics(simBatch, from = "raw", verbose = FALSE))
+if (is.na(driftMethod)) driftMethod <- "loess"
+simBatch <- correctDrift(simBatch, method = driftMethod, verbose = FALSE)
+simBatch <- assessBatch(
+    simBatch, candidates = c("none", "batchRatio", "combat"),
+    seed = 2L, verbose = FALSE
+)
+results(simBatch, "assessBatch")$table[, c(
+    "candidate", "heldOutRmsRSD", "batchR2"
+)]
+simBatch <- correctBatch(simBatch, method = "batchRatio", verbose = FALSE)
+simBatch <- qcMetrics(simBatch, from = "batchCorrected", verbose = FALSE)
+simBatch <- filterFeatures(simBatch, verbose = FALSE)
+pipe2 <- mastroPipeline(
+    normalizeSamples = "pqn",
+    transformValues = "log"
+)
+simBatch <- suppressWarnings(
+    pretreat(simBatch, pipe2, from = "driftCorrected", verbose = FALSE)
+)
+simBatch <- suppressWarnings(testContrast(
+    simBatch,
+    group = "group",
+    contrast = c("treated", "control"),
+    covariates = "batch",
+    verbose = FALSE
+))
+layers(simBatch)
+```
+
+The warnings printed by `correctDrift(method = "loess")` above occur because
+each simulated batch holds only five pooled QCs: LOESS falls back from degree 2
+to degree 1 with a wider span when fewer than six pooled QCs are observed per
+batch. It also leaves sparse features with fewer than three observed QCs in a
+batch uncorrected ("7 had no trend removed"), clamps injections outside the
+boundary QCs, and emits a matching notice when applying the same degree-1 LOESS
+fit to the four internal standards in `altExp(simBatch, "internal_standards")`.
+
+### Recipe 3: Targeted or semi-targeted assay with internal standards
+
+When isotopically labeled standards sit in `altExp(x, "internal_standards")`,
+seven methods across normalization, batch correction, and transformation use
+them directly via `isMode = "source"`: `internalStandard`, `nomis`, `bmis`,
+`ccmn`, and `lipidClassIS` in `normalizeSamples()`, `ruvIS` in
+`correctBatch()`, and `alr` in `transformValues()`. Below we apply `nomis`
+followed by `log`:
+
+```{r recipe-is}
+pipe3 <- mastroPipeline(
+    normalizeSamples = "nomis",
+    transformValues = "log"
+)
+ex3 <- suppressWarnings(pretreat(exBase, pipe3, verbose = FALSE))
+ex3 <- suppressWarnings(testContrast(
+    ex3, group = "group", contrast = c("treated", "control"), verbose = FALSE
+))
+provenance(ex3)[, c("verb", "method", "from", "output")]
+```
+
+### Recipe 4: Biofluid cohort with a measured physiological factor
+
+In urine, sweat, or variable-mass tissue homogenates, pass `measuredFactor =
+"osmolality"` to `assessNormalization()` to rank candidate normalizers against
+independent physiological dilution, or normalize by the measured column:
+
+```{r recipe-factor}
+ex4 <- assessNormalization(
+    exBase,
+    candidates = list(
+        "none",
+        "pqn",
+        "mdfc",
+        list(method = "measuredFactor", factorColumn = "osmolality")
+    ),
+    measuredFactor = "osmolality",
+    seed = 4L,
+    verbose = FALSE
+)
+suggested(ex4, "assessNormalization")
+ex4 <- normalizeSamples(
+    ex4, method = "measuredFactor", factorColumn = "osmolality",
+    verbose = FALSE
+)
+ex4 <- transformValues(ex4, method = "log", verbose = FALSE)
+```
+
+`assessNormalization()` compares the internal normalizers against
+`osmolality` (`measuredFactor` itself is evaluated separately from the
+reference-free candidates) and suggests `"pqn"` as the simplest method tracking
+osmolality closely; above we still call `method = "measuredFactor"` directly to
+demonstrate physical-factor normalization when osmolality has been measured for
+every study sample. If `suggested(ex4, "assessNormalization")` returns `NA` on
+another dataset (for example because split resample halves disagree or the
+comparison cannot tell with those data), inspect
+`results(ex4, "assessNormalization")$summary` and compare `"pqn"`, `"mdfc"`,
+and `"measuredFactor"`; see
+[Choosing processing methods with evidence](choosing-methods-with-evidence.html).
+The warning names the two process blanks: they have no osmolality value, so
+they cannot be normalized by it and their values are `NA` in the new layer.
+Exclude them first (`filterSamples(x, excludeBlanks = TRUE)`) when they are not
+needed downstream.
+
+### Recipe 5: Study without pooled QCs or internal standards
+
+Retrospective clinical cohorts and external matrices often have study samples only.
+MastroLab disables QC-only methods while keeping study-only methods available:
+
+- Normalizers: `mdfc`, `pqn`, `median`
+- Transformations: `log`, `glog`
+- Missingness benchmarking (`assessImputation()`) and `assessRobustness()`
+
+```{r recipe-no-qc}
+simNoQC <- simulateMetabolomics(
+    nFeatures = 110L, nSamplesPerGroup = 10L,
+    includeQCs = FALSE, nInternalStandards = 0L,
+    includeBlanks = FALSE, includeDilutionSeries = FALSE, seed = 105L
+)
+simNoQC <- checkData(simNoQC, verbose = FALSE)
+simNoQC <- suppressWarnings(assessRobustness(
+    simNoQC,
+    normalization = c("pqn", "mdfc"),
+    transformation = c("log", "glog"),
+    group = "group",
+    contrast = c("treated", "control"),
+    verbose = FALSE
+))
+results(simNoQC, "robustness")$sentence
+```
+
+### Recipe 6: Compositional or NMR workflow
+
+Use this recipe **only for data that are compositional by construction** (such
+as relative abundances or total-area-normalized NMR spectral bins obeying
+constant-sum geometry; Aitchison, 1982). Centered log-ratio transformation
+(`transformValues(method = "clr")`) divides every sample by its geometric mean,
+which introduces closure bias on open LC-MS peak-area tables (just like
+`"totalSum"` below), and imputing `halfMin` beforehand places an arbitrary value
+into every geometric mean. It is run on `exBase` below purely to show the call
+sequence:
+
+```{r recipe-compositional}
+ex6 <- imputeMissing(exBase, method = "halfMin", verbose = FALSE)
+ex6 <- transformValues(ex6, method = "clr", verbose = FALSE)
+ex6 <- scaleFeatures(ex6, method = "pareto", verbose = FALSE)
+ex6 <- fitPCA(ex6, verbose = FALSE)
+head(SingleCellExperiment::reducedDim(ex6, "PCA")[, 1:2], 3)
+```
+
+## What to look for
+
+- Match your pipeline to the physical sources of nuisance variance present in
+  your assay (analytical drift, batch offsets, physiological dilution, or
+  compositional closure).
+- Whenever two recipes or methods are equally defensible (e.g. `pqn` vs `mdfc`
+  in Recipe 5), pass both to `assessRobustness()` rather than picking one
+  arbitrarily.
+
+## Common pitfalls
+
+- Do not force QC-RLSC/LOESS with fewer than 4–5 pooled QCs per batch: sparse
+  QC anchors overfit spline/LOESS curves at run edges. Each drift method needs
+  a minimum of pooled QCs in every batch (`methodInfo()` states it): `"tGAM"`,
+  `"qcRSC"`, and `"notameSpline"` need 4 per batch; `"linear"`, `"loess"`, and
+  `"clusterDrift"` need 3; `"qcRFSC"` and `"tiger"` need 2.
+  In QC-free runs, `"linear"` also accepts explicit `fitOn = "study"`, while
+  curve smoothers require pooled QCs. Every method refuses a run in which any
+  batch falls below its minimum (`listMethods()` says so before you call it).
+  `"qcRFSC"` also needs a pooled QC as the first and the last injection of the
+  run, `"clusterDrift"` of every batch.
+- `assessDrift()` keeps each batch's
+  first and last QC in the fit and holds one other QC out, so a batch needs one
+  QC more than a method's minimum before it can score that method. The study
+  also needs at least 5 held-out pooled QCs in total (for example 7 pooled QCs
+  in a single-batch run) before `assessDrift()` ranks candidates. LOESS also
+  falls back to a lower degree, with a warning, where a batch has too few QC
+  values for the requested one.
+- Do not apply `totalSum` normalization when a large fraction of metabolites
+  shift in one direction: total-signal closure creates false opposite-sign hits
+  in unchanging metabolites (Low et al., 2024); prefer `mdfc`, `pqn`, or a
+  measured physiological factor.
+
+## What to report
+
+State which study-design elements were present (pooled QCs per batch, blanks,
+internal standards, measured factors), why the corresponding pipeline family was
+selected, and include the exact `methodsText(x)` narrative and SHA-256 pipeline
+digest.
+
+## Functions used
+
+- Preflight & QC: `exampleData()`, `simulateMetabolomics()`, `checkData()`
+- Feature QC & run-order diagnostics: `qcMetrics()`, `filterFeatures()`,
+  `plotRunOrder()`
+- Assessment: `assessDrift()`, `assessBatch()`, `assessNormalization()`,
+  `suggested()`
+- Drift & batch correction: `correctDrift()`, `correctBatch()`
+- Pipelines & preprocessing: `mastroPipeline()`, `pretreat()`,
+  `normalizeSamples()`, `transformValues()`
+- Imputation & scaling: `imputeMissing()`, `scaleFeatures()`
+- Inference, PCA & robustness: `testContrast()`, `fitPCA()`,
+  `assessRobustness()`
+- Inspection: `layers()`, `provenance()`, `results()`
+
+## References
+
+- Aitchison J (1982) The statistical analysis of compositional data.
+  *J R Stat Soc Ser B Methodol* 44(2):139–160.
+  `doi:10.1111/j.2517-6161.1982.tb01195.x`
+- Broadhurst D, Goodacre R, Reinke SN, Kuligowski J, Wilson ID, Lewis MR,
+  Dunn WB (2018) Guidelines and considerations for the use of system
+  suitability and quality control samples in mass spectrometry assays applied
+  in untargeted clinical metabolomic studies. *Metabolomics* 14(6):72.
+  `doi:10.1007/s11306-018-1367-3`
+- Dieterle F, Ross A, Schlotterbeck G, Senn H (2006) Probabilistic quotient
+  normalization as robust method to account for dilution of complex biological
+  mixtures. Application in 1H NMR metabonomics. *Anal Chem* 78(13):4281–4290.
+  `doi:10.1021/ac051632c`
+- Low B, Wang Y, Zhao T, Yu H, Huan T (2024) Closing the knowledge gap of
+  post-acquisition sample normalization in untargeted metabolomics.
+  *ACS Meas Sci Au* 4(6):702–711. `doi:10.1021/acsmeasuresciau.4c00047`
+- Nygaard V, Rødland EA, Hovig E (2016) Methods that remove batch effects while
+  retaining group differences may lead to exaggerated confidence in downstream
+  analyses. *Biostatistics* 17(1):29–39. `doi:10.1093/biostatistics/kxv027`
+
+## Session info
+
+```{r session-info}
+sessionInfo()
+```

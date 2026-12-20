@@ -1,0 +1,4 @@
+name: MastroLab Results Report
+description: >
+  Parameterized statistical, multivariate, and multiverse robustness report for MastroLab.
+create_dir: false

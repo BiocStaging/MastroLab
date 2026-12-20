@@ -1,0 +1,327 @@
+---
+title: "Two groups, no pooled QCs"
+output: BiocStyle::html_document
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+    collapse = TRUE,
+    comment = "#>"
+)
+```
+
+## What you will have at the end
+
+A comparison of two groups in a small study without pooled QC samples or
+internal standards: a volcano plot, a test of what is detected in one
+group and not in the other, and a Methods paragraph to adapt.
+
+## 1. A small study with two groups
+
+MastroLab needs only the feature table; pooled QCs, internal standards and
+blanks are optional, and each makes more methods available. Here
+`simulateMetabolomics()` makes a study of two groups of 8 samples in one
+batch, with no QC, no blank and no internal standard, and plants a change
+(log2 fold change 1.5, treated against control) in some of the features:
+
+```{r data}
+suppressPackageStartupMessages(library(MastroLab))
+
+x <- simulateMetabolomics(
+    nSamplesPerGroup = 8, nBatches = 1, log2FoldChange = 1.5,
+    includeQCs = FALSE, includeBlanks = FALSE, nInternalStandards = 0,
+    seed = 1
+)
+x
+table(x$group)
+```
+
+The change is planted in
+`r length(S4Vectors::metadata(x)$simulationTruth$trueDiffFeatures)` of the
+`r nrow(x)` features. For your own data, build the object as in
+[From your spreadsheet to MastroLab](from-a-spreadsheet.html).
+
+## 2. What `checkData()` says about the missing QCs
+
+```{r check, fig.width = 7, fig.height = 4.2, fig.alt = "Readiness diagnostic summary plot from plotReadiness counting the available and unavailable methods at each processing step for a two-group study without pooled QCs."}
+table(listMethods()$qcRequirement)
+
+x <- checkData(x, group = "group")
+results(x, "dataCheck")$runOrder
+results(x, "dataCheck")$studyDrift[c(
+    "checked", "status", "nTested", "nAssociated", "fractionAssociated",
+    "medianDriftR2", "note"
+)]
+results(x, "dataCheck")$studyDrift$batchSummary
+results(x, "dataCheck")$recommendations
+plotReadiness(x)
+```
+
+Without pooled QCs, the `r sum(listMethods()$qcRequirement == "required")`
+strictly QC-dependent methods (and QC precision metrics RSD and D-ratio)
+cannot run, while `r sum(listMethods()$qcRequirement != "required")` of the
+`r nrow(listMethods())` registered methods work without pooled QCs. Without
+internal standards, the standard-based normalizations are also unavailable.
+The figure counts, for each processing step, the methods that can run on this
+object (in color) and those that cannot (in gray). Every scaling method can
+run, and more than half of the normalizations, transformations and imputations.
+
+Because `colData(x)$injectionOrder` is recorded, `$runOrder` reports monotone
+balance between injection order and group, and `$studyDrift` describes the
+share of active features associated with run order in each batch that holds at
+least 8 active study samples. `$studyDrift` gives no drift verdict and names no
+correction: an association with run order is drift only if the order was
+randomized with respect to the groups, and this check cannot establish that.
+
+Without pooled QCs, every non-linear drift curve method refuses
+(`mastro_error_assumption`) whenever the resolved fitting samples include
+study-role samples spanning two or more biological groups. Those methods are:
+
+- `"tGAM"`, `"loess"`, `"qcRSC"`, `"notameSpline"`
+- `"clusterDrift"`, `"qcRFSC"`, `"tiger"`
+
+A flexible curve fitted to study samples across groups removes biological group
+differences that follow the run order, including non-monotone block patterns
+and chance clusters of one group in small randomized runs.
+
+When pooled QCs are absent, two options remain for drift handling: leave drift
+uncorrected (`method = "none"`, or skip `correctDrift()`), or fit a batch-wise
+straight line on study samples (`method = "linear"`, `fitOn = "study"`). When
+the fitting samples include study samples of two or more groups, `"linear"`
+refuses a severely confounded run order.
+From the run order, it computes the expected share of a constant group
+difference removed by the fit at the design level and per feature on each
+feature's observed samples. It emits a `mastro_warning_assumption` warning
+when either the design-level loss or the median expected loss across active
+features exceeds 10%, and reports the figures in `verbose = TRUE` output and
+`methodsText()`.
+
+Here we apply the linear fit to show the call; on your own
+study, check `results(x, "dataCheck")$studyDrift` and `plotRunOrder(x)` first,
+and keep `"none"` unless run order explains a clear trend. Because both the
+design-level loss and the median across active features stay below 10% here,
+no warning is emitted; the message below still reports how many sparser
+features individually exceed 10% expected loss:
+
+```{r drift-noqc}
+x <- correctDrift(x, method = "linear", fitOn = "study")
+```
+
+Not every gray method is waiting for QCs: availability is judged on the
+newest layer, by the step-order and scale rules as well as the data and the
+metadata. A method that needs log values, for example, is gray until the data
+are transformed. `listMethods(x = x)` gives the reason for each method that
+cannot run.
+
+## 3. Filter the features without QCs
+
+The feature rules of `qcMetrics()` other than detection need pooled QCs,
+blanks or a dilution series, so the rule left here is detection in the study
+samples. By default, a feature must be measured in at least
+`r 100 * formals(qcMetrics)$minStudyDetection`% of them. `filterFeatures()`
+then marks the flagged features as excluded, without deleting them:
+
+```{r filter}
+x <- qcMetrics(x)
+head(flagged(x, "features")[, c("featureId", "studyDetectionRate", "reason")])
+x <- filterFeatures(x)
+```
+
+This threshold is the default of `qcMetrics()`, used here as an example. Neither
+function is given the groups (no `group` argument), so the group labels do not
+choose the features; with `group`, every later test would be marked as having
+used them.
+
+## 4. Normalize and transform (examples)
+
+Neither `"pqn"` (probabilistic quotient normalization, the default of
+`normalizeSamples()`) nor `"mdfc"` (maximal density fold change) requires
+pooled QCs or a designated control group. By default (`reference = "all"`),
+both build their reference spectrum as the per-feature median across all active
+non-blank samples (`processBlank` and `solventBlank` injections are
+excluded). Here we apply `"pqn"` and a `"log"` transformation
+(`transformValues()` has no default) as examples, not a fixed
+recommendation for your data:
+
+```{r pretreat}
+x <- suppressWarnings(normalizeSamples(x, method = "pqn"))
+x <- transformValues(x, method = "log")
+
+## The warnings hidden above are kept in the object's record:
+record <- provenance(x)
+cat(unlist(record$warnings), sep = "\n")
+```
+
+PQN checks each non-blank sample's symmetry factor (Low et al., 2024) against
+a sampling-aware band (at least `0.80`–`1.25`, widened automatically for smaller
+feature counts and wide feature spread). On these simulated data the record
+holds `r length(unlist(record$warnings))` warning(s) across the steps above
+(read them directly on your own data without `suppressWarnings()`). Do not
+switch to `"mdfc"` on a symmetry warning alone: inspect `plotSymmetry()` and
+`plotDisagreement()`, anchor to `"measuredFactor"` when available, or compare
+`"pqn"` and `"mdfc"` in `assessRobustness()`.
+
+To choose a normalization with evidence on this linear, standard-free cohort,
+`assessNormalization()` evaluates the eligible candidates:
+
+- Suggestable label-free candidates: `"none"`, `"pqn"`, `"mdfc"`, `"median"`,
+  `"mstus"`, `"quantile"`
+- Reference and special cases: `"totalSum"` (baseline reference only),
+  `"classQuantile"` (uses group labels, so never suggested), and
+  `"measuredFactor"`
+
+It ranks the suggestable candidates only against an external measured dilution
+factor (such as `measuredFactor = "osmolality"`, which this simulated study
+also records; `"measuredFactor"` itself is excluded from ranking when
+benchmarked against its own `osmolality` column to avoid circularity), and
+otherwise shows the symmetry factors and how far the methods disagree. See
+[Choosing processing methods with evidence](choosing-methods-with-evidence.html).
+
+## 5. Test the declared contrast and draw the volcano plot
+
+MastroLab does not guess which group is the reference: you declare the contrast
+as `c(numerator, denominator)`. By default `testContrast()` uses `limma` and
+adjusts the p-values for the false discovery rate (method
+`r formals(testContrast)$adjustMethod`, cut-off
+`r formals(testContrast)$alpha`):
+
+```{r test, fig.width = 6, fig.height = 6, fig.alt = "Volcano plot for treated versus control in the two-group no-QC workflow showing log2 fold change against minus log10 p-value."}
+x <- testContrast(x, group = "group", contrast = c("treated", "control"))
+plotVolcano(x)
+```
+
+```{r volcano-counts, include = FALSE}
+## Counts quoted in the text below, read from what the volcano plot draws.
+drawn <- plotData(plotVolcano(x))
+cutOff <- S4Vectors::metadata(results(x, "treated_vs_control"))$alpha
+notColored <- drawn$direction[which.max(drawn$pValue)]
+colored <- drawn$direction != notColored
+nUp <- sum(colored & drawn$eff > 0)
+nDown <- sum(colored & drawn$eff < 0)
+nNamed <- min(formals(plotVolcano)$labels, nUp + nDown)
+```
+
+Each point is a feature: across, its log2 fold change (treated minus control);
+up, its p-value. The subtitle says that `r sum(drawn$adjPValue < cutOff)` of
+the `r nrow(drawn)` tested features pass the adjusted p-value cut-off and
+`r nUp + nDown` of them also pass the effect threshold (the dashed lines; by
+default a two-fold change for `log2FC`). Only those `r nUp + nDown` are
+colored: `r nUp` higher in treated on the right, `r nDown` lower on the
+left, as the counts at the top say; the `r nNamed` with the smallest p-values
+are named. The effect threshold is the default of `plotVolcano()` (`effectThreshold`). The
+cut-off, `r cutOff`, is the default of `testContrast()` (`alpha`).
+
+## 6. Detected in one group, not in the other
+
+A metabolite that is present in one group and absent in the other has no
+measured value in the second group, so a test on measured values, like the
+one above, cannot see it. `testDetection()` compares how often each
+metabolite is detected in the two groups. It reads detection from the imported
+values and their status record (`valueStatus()`), never from a layer that
+imputation filled in. A table declared
+imputed or scaled when it is read (`steps`) is refused: in it, a value that
+was not detected cannot be told apart from a measured value.
+
+The package ships a small invented table for this: two groups of six
+samples and forty metabolites, in which a value that was not detected is
+written `ND` and a value below the lower limit of quantification `<LOQ`.
+`readTable()` is told what both texts mean (`tokens`):
+
+```{r detection-read}
+file <- system.file(
+    "extdata", "D1_detection_two_groups.csv", package = "MastroLab"
+)
+d <- readTable(
+    file, samplesIn = "columns", steps = character(), headerRows = 2,
+    sampleIdRow = 1, sampleInfoRows = c(group = 2), featureId = 1,
+    values = 2:13, tokens = c(ND = "notDetected", "<LOQ" = "belowLOQ")
+)
+table(valueStatus(d))
+```
+
+By default a value below the limit of quantification counts as detected
+(`detectedStates`, as in `qcMetrics()`), and `"notDetected"` never does.
+The test is Fisher's exact test on detected and not detected samples by
+group:
+
+```{r detection-test}
+d <- testDetection(d, group = "group", contrast = c("treated", "control"))
+det <- results(d, "treated_vs_control_detection")
+head(det[, c("detectedNumerator", "detectedDenominator", "pValue",
+             "adjPValue", "minPValue", "counted", "called")])
+```
+
+```{r detection-counts, include = FALSE}
+## Numbers quoted in the text below, read from the stored result.
+meta <- S4Vectors::metadata(det)
+nCalled <- sum(det$called)
+## A metabolite detected in 8 of the 12 samples, all 6 of one group: the
+## smallest p-value it can get.
+total <- det$detectedNumerator + det$detectedDenominator
+eight <- rownames(det)[total == 8L & det$detectedNumerator == 6L][1L]
+```
+
+With six samples in each group, the smallest p-value this design can give
+is `r signif(meta$minPValueDesign, 2)`: that of a metabolite detected in
+every sample of one group and in none of the other. How small a
+metabolite's p-value can be depends on how many of the twelve samples
+detect it in total, whichever samples they are. For example, `r eight`,
+detected in eight of the twelve, can at best get
+`r signif(det[eight, "minPValue"], 2)` (all six of one group and two of
+the other), which is above `alpha` (`r meta$alpha`). Counting such a
+metabolite in the adjustment for multiple testing would only make the
+adjustment harder for the others.
+
+Only the `r meta$nCounted` metabolites
+whose smallest possible p-value (`minPValue`) is at most `alpha` counted.
+The other `r meta$nNotCounted` keep their p-value and have no adjusted
+p-value: they could not be judged with six samples in each group, which is
+not evidence that they do not differ. `r nCalled` metabolites are called,
+with an adjusted p-value of at most `r meta$alpha` (the column `called`).
+
+`plotDetection()` draws the stored result as a grid of counts:
+
+```{r detection-plot, fig.width = 7.5, fig.height = 5, fig.alt = "Detection-rate comparison grid from plotDetection showing per-group observed counts and features with differential detection."}
+plotDetection(d)
+```
+
+Each square holds the metabolites detected in that many control samples
+(across) and treated samples (up), and shows how many there are. The
+framed, numbered squares (`[1]`, `[2]`, ...) hold the called metabolites,
+with a matching key in the caption below the grid.
+
+## 7. A Methods paragraph
+
+`methodsText()` writes what was done, with the settings and references, from
+the record kept in the object:
+
+```{r methods}
+methodsText(x)
+```
+
+Every number and setting in it is read from the object's record; edit the
+wording for your paper.
+
+## Where next
+
+- Choosing the normalization and transformation with evidence:
+  [Choosing processing methods with
+  evidence](choosing-methods-with-evidence.html).
+- Designs without pooled QCs or internal standards, in more depth:
+  [Preparing your data](preparing-your-data.html).
+- What each column of the results table means:
+  [Reading your results table](reading-your-results.html).
+- Covariates, paired samples and robustness across pipelines:
+  [Statistics that hold up](statistics-that-hold-up.html).
+
+## References
+
+- Low B, Wang Y, Zhao T, Yu H, Huan T (2024) Closing the knowledge gap of
+  post-acquisition sample normalization in untargeted metabolomics.
+  *ACS Meas Sci Au* 4(6):702–711. `doi:10.1021/acsmeasuresciau.4c00047`
+
+## Session info
+
+```{r session-info}
+sessionInfo()
+```

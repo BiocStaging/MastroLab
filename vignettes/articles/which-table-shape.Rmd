@@ -1,0 +1,685 @@
+---
+title: "Which shape is my table?"
+output: BiocStyle::html_document
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+    collapse = TRUE,
+    comment = "#>"
+)
+## Every chunk runs in a fresh folder, into which the chunks write or copy
+## the example files, so that each call reads a file by its name.
+exampleFolder <- tempfile("which-table-shape-")
+dir.create(exampleFolder)
+knitr::opts_knit$set(root.dir = exampleFolder)
+## Small counts from the run, written as words in the text.
+inWords <- function(n) {
+    words <- c("one", "two", "three", "four", "five", "six", "seven",
+               "eight", "nine", "ten")
+    if (n >= 1 && n <= length(words)) words[n] else format(n)
+}
+```
+
+```{r cell-drawing, include = FALSE}
+## Draws a sheet or a text file as a grid of cells, with the row numbers
+## and column letters of a spreadsheet program, each cell colored by what
+## it is. Used for the figures only.
+
+## The color of each kind of cell, the same in every figure of this page.
+roleColors <- c(
+    "names the metabolite" = "#93389a",
+    "describes the metabolite" = "#12a08c",
+    "a value" = "#e26b1b",
+    "names the sample" = "#a791fa",
+    "describes the sample" = "#2c6acf"
+)
+
+## The cells of a sheet of a workbook, or of a text file, as text.
+fileCells <- function(file, sheet = 1) {
+    if (grepl("\\.xlsx$", file)) {
+        cells <- suppressMessages(readxl::read_excel(
+            file, sheet = sheet, col_names = FALSE, col_types = "text",
+            range = readxl::cell_limits(c(1, 1), c(NA, NA)),
+            .name_repair = "minimal"
+        ))
+    } else {
+        cells <- utils::read.csv(
+            file, header = FALSE, colClasses = "character",
+            na.strings = character()
+        )
+    }
+    cells <- unname(as.matrix(cells))
+    cells[is.na(cells)] <- ""
+    cells
+}
+
+## A map with one role (a name of `roleColors`) per cell; NA is none.
+noRoles <- function(cells) {
+    matrix(NA_character_, nrow(cells), ncol(cells))
+}
+
+## `headerRows` are bold and darker; `table` (top, left, bottom, right)
+## outlines one table of several; the legend shows at most `perRow` roles
+## in a row.
+drawCells <- function(cells, roles, headerRows = 1, table = NULL,
+                      perRow = 3) {
+    chars <- nchar(cells)
+    chars[headerRows, ] <- chars[headerRows, ] * 1.15
+    width <- (pmax(4, apply(chars, 2L, max)) + 1.5) * 0.12
+    left <- c(0, cumsum(width))[seq_len(ncol(cells))]
+    grid <- expand.grid(i = seq_len(nrow(cells)), j = seq_len(ncol(cells)))
+    grid$text <- cells[cbind(grid$i, grid$j)]
+    grid$role <- roles[cbind(grid$i, grid$j)]
+    grid$header <- grid$i %in% headerRows
+    grid$xmin <- left[grid$j]
+    grid$xmax <- grid$xmin + width[grid$j]
+    grid$ymax <- 1 - grid$i
+    grid$ymin <- -grid$i
+    shown <- names(roleColors)[names(roleColors) %in% grid$role]
+    plot <- ggplot2::ggplot(grid) +
+        ggplot2::geom_rect(
+            ggplot2::aes(
+                xmin = xmin, xmax = xmax, ymin = ymin, ymax = ymax,
+                fill = role, alpha = header
+            ),
+            colour = "grey70", linewidth = 0.2
+        ) +
+        ggplot2::geom_text(
+            ggplot2::aes(
+                x = xmin + 0.08, y = (ymin + ymax) / 2, label = text,
+                fontface = ifelse(header, "bold", "plain")
+            ),
+            hjust = 0, size = 2.8
+        ) +
+        ggplot2::annotate(
+            "text", x = left + width / 2, y = 0.5,
+            label = LETTERS[seq_len(ncol(cells))], size = 3, colour = "grey35"
+        ) +
+        ggplot2::annotate(
+            "text", x = -0.15, y = 0.5 - seq_len(nrow(cells)),
+            label = seq_len(nrow(cells)), hjust = 1, size = 3,
+            colour = "grey35"
+        ) +
+        ggplot2::scale_fill_manual(
+            values = roleColors, breaks = shown, na.value = "white",
+            name = NULL
+        ) +
+        ggplot2::scale_alpha_manual(
+            values = c(`FALSE` = 0.22, `TRUE` = 0.55), guide = "none"
+        ) +
+        ggplot2::guides(fill = ggplot2::guide_legend(
+            nrow = ceiling(length(shown) / perRow), byrow = TRUE,
+            override.aes = list(alpha = 0.4)
+        )) +
+        ggplot2::coord_cartesian(clip = "off") +
+        ggplot2::theme_void() +
+        ggplot2::theme(
+            legend.position = "bottom",
+            plot.margin = ggplot2::margin(6, 6, 6, 18)
+        )
+    if (!is.null(table)) {
+        outline <- data.frame(
+            xmin = left[table[["left"]]],
+            xmax = left[table[["right"]]] + width[table[["right"]]],
+            ymax = 1 - table[["top"]], ymin = -table[["bottom"]]
+        )
+        plot <- plot + ggplot2::geom_rect(
+            data = outline,
+            ggplot2::aes(xmin = xmin, xmax = xmax, ymin = ymin, ymax = ymax),
+            fill = NA, colour = "black", linewidth = 0.9
+        )
+    }
+    plot
+}
+```
+
+## Did you make the table, or did you receive it?
+
+This page helps you bring a table of results into MastroLab with
+`readTable()`, which it calls *the reader*. It starts with one question:
+did you make the table yourself, or did you receive it?
+
+- You make it yourself: you type or paste your results into a file.
+  Use the recommended format of the next part. A template of it comes with
+  MastroLab.
+- You received it from a service laboratory, or a program wrote it. Do
+  not retype it and do not rearrange it. Find its shape in the part
+  [If you received the table](#if-you-received-the-table-which-shape-is-it),
+  and tell the reader what it is. Rearranging a table by copy and paste
+  leaves no record, and it can move a value without anyone noticing.
+
+## The recommended format
+
+The recommended format is one Excel workbook (`.xlsx`) with two sheets.
+The sheet `values` holds the measurements: one row per metabolite, one
+column per sample. The sheet `samples` describes the samples: one row per
+sample. It is recommended for a table you make yourself; it is not the
+only shape the reader takes.
+
+```{r template-cells, include = FALSE}
+templateFile <- system.file(
+    "extdata", "template_two_sheets.xlsx", package = "MastroLab"
+)
+valueCells <- fileCells(templateFile, "values")
+sampleCells <- fileCells(templateFile, "samples")
+```
+
+The two figures below show the two sheets of the template, drawn from the
+file itself. The template holds an invented example:
+`r inWords(nrow(valueCells) - 1L)` metabolites and
+`r inWords(nrow(sampleCells) - 1L)` samples. Each sample has a *sample
+ID*, the name by which MastroLab knows it. The colors show what each
+column is.
+
+```{r template-values-figure, echo = FALSE, fig.width = 9, fig.height = 2.6, fig.cap = "The sheet \"values\" of the template, with the row numbers and column letters of a spreadsheet program. Row 1 is the one header row: it names the columns. Column A names each metabolite, columns B and C describe it, and every further column holds the values of one sample, headed by its sample ID. The three empty cells have no value.", fig.alt = "A grid of spreadsheet cells. The header row reads metabolite, class, databaseId, then the sample IDs S01 to S06, QC01 and BL01. Below it are seven metabolites, from Alanine to Urea, each with a class, an identifier and up to eight numbers. Three cells are empty."}
+roles <- noRoles(valueCells)
+roles[, 1] <- "names the metabolite"
+roles[, 2:3] <- "describes the metabolite"
+roles[, 4:ncol(valueCells)] <- "a value"
+roles[1, 4:ncol(valueCells)] <- "names the sample"
+drawCells(valueCells, roles, perRow = 4)
+```
+
+```{r template-samples-figure, echo = FALSE, fig.width = 6, fig.height = 2.8, fig.cap = "The sheet \"samples\" of the template. Column A holds the sample IDs, the same as the headings of the value columns of the sheet \"values\". The other columns describe each sample. The pooled QC (QC01) and the blank (BL01) have no group.", fig.alt = "A grid of spreadsheet cells. The header row reads sampleId, sampleType, group, batch, injectionOrder. Eight rows follow: S01 to S06 are study samples in the groups control and treated, QC01 is a pooledQC and BL01 a processBlank, both without a group."}
+roles <- noRoles(sampleCells)
+roles[, 1] <- "names the sample"
+roles[, 2:ncol(sampleCells)] <- "describes the sample"
+drawCells(sampleCells, roles)
+```
+
+In the sheet `values`, the columns `class` and `databaseId` describe each
+metabolite: its chemical class, and its identifier in a database of
+metabolites. The identifiers in the template are invented.
+
+In the sheet `samples`:
+
+- `sampleType` gives each sample its role: `"study"` for a study sample,
+  `"pooledQC"` for a pooled QC, `"processBlank"` for a process blank. A
+  pooled QC (quality control) is a mix of the study samples, injected again
+  and again to check the run. A process blank is a blank taken through the
+  sample preparation.
+- `group` gives the group of each study sample.
+- `batch` gives the run in which each sample was measured, and
+  `injectionOrder` the order of the samples in that run.
+
+### The rules for filling it
+
+- One header row: the first row names the columns, and nothing else is a
+  header.
+- Nothing above, below or beside the table: no title, no notes, no totals.
+- One row per metabolite in `values`, one row per sample in `samples`.
+- Unique names: each metabolite name and each sample ID occurs once.
+- Leave nothing of the example: delete every row and every column of the
+  example that you do not fill with your own, in both sheets. A row left
+  from the example is read as one of your metabolites, and nothing warns
+  you. Delete the rows and columns themselves, not only what is in them:
+  an empty row or column left in the middle of a table stops the reader.
+- Keep the headings of the sheet `samples` as written (`sampleId`,
+  `sampleType`, `group`, `batch`, and `injectionOrder`), because MastroLab
+  finds those columns by name.
+- The sample IDs over the value columns of `values` are exactly the
+  entries of the column `sampleId` of `samples`.
+- A sample ID starts with a letter: `S01`, not `1`. A number given in
+  `values` is taken as the position of a column, not as its heading.
+- An empty cell means "no value". Do not write a 0 for a value that is
+  missing or was not detected: leave the cell empty. `readTemplate()`
+  stops at a zero or a negative value.
+- No colors, comments or merged cells to carry information. A merged
+  cell is several cells joined into one.
+- Numbers without a thousands separator: `1234.5`, not `1,234.5`.
+- Format the column `metabolite` as text before you type or paste the
+  names: in your spreadsheet program, select the column and choose the
+  cell format "Text". Without that format, a spreadsheet program turns a
+  name that looks like a number into that number: `007` becomes `7`, and
+  `2E5` (read as 2 times 10 to the power of 5) becomes `200000`.
+  In the template the column `metabolite` already has the text format, so
+  `007` and `2E5` typed into a new row of that column are kept as text. If
+  you paste names, look at them afterwards: a paste can bring its own
+  format.
+
+### Read it
+
+One call reads the template that comes with MastroLab. It needs the
+package readxl, which you install once with `install.packages("readxl")`.
+
+```{r read-template}
+suppressPackageStartupMessages(library(MastroLab))
+template <- system.file(
+    "extdata", "template_two_sheets.xlsx", package = "MastroLab"
+)
+x <- readTemplate(template, steps = character())
+```
+
+`readTemplate()` finds every part by the names of the template's sheets
+and columns, and what works underneath is `readTable()`, the reader of
+this page, called as in the two calls below.
+
+The two calls below read the same template. The first reads the sheet
+`samples` with the package readxl. The second reads the sheet `values`
+and adds what the first one read. Each line answers one question.
+
+```{r read-template-two-calls}
+samples <- readxl::read_excel(
+    template,
+    sheet = "samples"                  # the sheet that describes the samples
+)
+y <- readTable(
+    template,
+    sheet = "values",                  # the sheet of the values
+    samplesIn = "columns",             # one row per metabolite
+    featureId = "metabolite",          # the column that names the metabolite
+    annotation = c("class", "databaseId"), # the columns that describe it
+    values = samples$sampleId,         # the value columns, by sample ID
+    sampleData = samples,              # what each sample is
+    steps = character()                # the values are raw
+)
+```
+
+Both give the same object: the values, the record of what each value
+was, the table of the metabolites and the table of the samples. Only the
+time in the record of the import differs.
+
+```{r same-object}
+identical(list(assays(x), rowData(x), colData(x)),
+          list(assays(y), rowData(y), colData(y)))
+```
+
+What each line says:
+
+- `sheet`: the sheet to read. A workbook with more than one sheet
+  needs it.
+- `samplesIn = "columns"`: the table has one row per metabolite and one
+  column per sample.
+- `featureId`: the column that names each metabolite. MastroLab calls
+  each measured compound a *feature*.
+- `annotation`: the columns that describe each metabolite. If you add
+  such columns, for example a mass or a retention time, name them here.
+- `values = samples$sampleId`: the value columns are the columns
+  headed by the sample IDs of the sheet `samples`.
+- `sampleData = samples`: what each sample is, from the sheet
+  `samples`. Its rows are matched to the value columns by sample ID.
+- `steps = character()`: the values are raw. No processing was
+  applied to them before you got them, such as a normalization, which
+  makes the samples comparable with each other.
+
+The first note says that the values were taken to be on a linear scale,
+not logarithms. The reader then reports what it read: the sheet, the
+cells, the size of the table and the samples. It counts
+`r sum(valueStatus(x) == "measured")` measured values and
+`r sum(valueStatus(x) == "missing")` missing ones: the
+`r inWords(sum(valueStatus(x) == "missing"))` empty cells. Its last note
+lists what nothing declared and what it assumed instead: here, one ion
+mode. The ion mode says whether the instrument measured the compounds as
+positive or as negative ions.
+
+### When the two sheets disagree
+
+In the call below, the table of the samples has lost the row of the blank
+BL01. The column BL01 of `values` is then declared by nothing, and the
+reader stops:
+
+```{r sheets-disagree, error = TRUE}
+fewer <- samples[samples$sampleId != "BL01", ]
+readTable(
+    template,
+    sheet = "values",
+    samplesIn = "columns",
+    featureId = "metabolite",
+    annotation = c("class", "databaseId"),
+    values = fewer$sampleId,
+    sampleData = fewer,
+    steps = character()
+)
+```
+
+The message names the column that is not declared. The other way round,
+a sample ID in `samples` that heads no column of `values` stops the reader
+too: the message names that ID as a declared column that is not in the
+table.
+
+### What you get back
+
+```{r template-object}
+x
+SummarizedExperiment::colData(x)
+SummarizedExperiment::rowData(x)
+```
+
+- `x` is a `MastroExperiment`, the object that every MastroLab function
+  takes. It holds the values, the roles of the samples, and a record of
+  what each value was.
+- `colData(x)` is the table of the samples. The sample IDs are the names
+  of its rows, and its four columns are the other columns of the sheet
+  `samples`. The pooled QC and the blank have no group: `NA` marks an
+  entry that is missing.
+- `rowData(x)` is the table of the metabolites: each name and the columns
+  named in `annotation`.
+
+### Get the template
+
+```{r get-template}
+copied <- file.copy(
+    system.file("extdata", "template_two_sheets.xlsx", package = "MastroLab"),
+    "my-study.xlsx"
+)
+copied
+```
+
+This copies the template into your working folder as `my-study.xlsx`.
+The call prints `TRUE` when the copy was made. `FALSE` usually means
+that a file of that name is already there; it is not overwritten.
+Open the copy in your spreadsheet program and put your own metabolites,
+samples and values in place of the example, by the rules above. Delete
+what is left of the example. Then read
+it with the one call above, with `"my-study.xlsx"` in place of
+`template`. Columns that you add to describe the metabolites or the
+samples are kept, except a column that describes the metabolites with
+numbers, such as a mass. `readTemplate()` stops at a number in such a
+column; the two-call `readTable()` example above reads such a workbook, with
+the column named in `annotation`.
+
+### When not to use a workbook
+
+A large table, with tens of thousands of metabolites and hundreds of
+samples, is better saved as a text file (CSV) with a decimal point.
+Reading an Excel workbook of 20,000 metabolites by 500 samples can take
+several gigabytes of memory while its XML is unpacked, whereas reading the
+same table as a CSV text file uses a fraction of that. The reader takes
+text files too: see [From your spreadsheet to
+MastroLab](from-a-spreadsheet.html).
+
+## If you received the table: which shape is it?
+
+Find the picture that looks like your table. Each part below shows a
+small invented file of one shape, as a spreadsheet program would show it,
+then the one call that reads it, and a link to the part of [From your
+spreadsheet to MastroLab](from-a-spreadsheet.html) that goes deeper. The
+colors are those of the figures above.
+
+Every call below says `steps = character()`: the values are raw. If the
+table you received was processed before you got it, for example
+normalized or turned into logarithms, declare that instead: the reader's
+first note shows how. Nothing in a file of numbers says so: logarithms
+above zero are read like raw values. More:
+[Tell the reader what your table
+is](from-a-spreadsheet.html#tell-the-reader-what-your-table-is).
+
+The code below writes the five small files into your working folder. A
+CSV file is plain text: one line per row, with a comma between the cells.
+
+```{r shape-files}
+writeLines(c(
+    "metabolite,class,S01,S02,S03,S04",
+    "Alanine,amino acid,312.4,298.7,402.9,388.1",
+    "Citrate,organic acid,102.3,,131.4,127.9",
+    "Lactate,organic acid,1450.7,1398.2,1876.4,1923.1"
+), "one-header-row.csv")
+
+writeLines(c(
+    "group,,control,control,treated,treated",
+    "metabolite,class,S01,S02,S03,S04",
+    "Alanine,amino acid,312.4,298.7,402.9,388.1",
+    "Citrate,organic acid,102.3,,131.4,127.9",
+    "Lactate,organic acid,1450.7,1398.2,1876.4,1923.1"
+), "header-rows.csv")
+
+writeLines(c(
+    "Peak areas,,,,",
+    "metabolite,S01,S02,S03,S04",
+    "Alanine,312.4,298.7,402.9,388.1",
+    "Citrate,102.3,,131.4,127.9",
+    "Lactate,1450.7,1398.2,1876.4,1923.1",
+    ",,,,",
+    "Normalized peak areas,,,,",
+    "metabolite,S01,S02,S03,S04",
+    "Alanine,1.02,0.97,1.31,1.26",
+    "Citrate,0.99,,1.27,1.24",
+    "Lactate,1.00,0.96,1.29,1.32"
+), "title-and-tables.csv")
+
+writeLines(c(
+    "sampleId,group,Alanine,Citrate,Lactate",
+    "S01,control,312.4,102.3,1450.7",
+    "S02,control,298.7,,1398.2",
+    "S03,treated,402.9,131.4,1876.4",
+    "S04,treated,388.1,127.9,1923.1"
+), "one-row-per-sample.csv")
+
+writeLines(c(
+    "metabolite,sample,value",
+    "Alanine,S01,312.4", "Alanine,S02,298.7",
+    "Alanine,S03,402.9", "Alanine,S04,388.1",
+    "Citrate,S01,102.3", "Citrate,S03,131.4", "Citrate,S04,127.9",
+    "Lactate,S01,1450.7", "Lactate,S02,1398.2",
+    "Lactate,S03,1876.4", "Lactate,S04,1923.1"
+), "one-row-per-value.csv")
+```
+
+### One row per metabolite, one header row
+
+Each row below the first is a metabolite. The first row names the
+columns: the sample IDs stand over the value columns.
+
+You have this shape if the first row of your table names the samples, and
+every row below it is a metabolite.
+
+```{r shape-columns-figure, echo = FALSE, fig.width = 6, fig.height = 1.7, fig.cap = "One row per metabolite, one header row.", fig.alt = "A grid of four rows. The first row reads metabolite, class, S01, S02, S03, S04. Each row below holds a metabolite, its class and up to four numbers; one cell is empty."}
+cells <- fileCells("one-header-row.csv")
+roles <- noRoles(cells)
+roles[, 1] <- "names the metabolite"
+roles[, 2] <- "describes the metabolite"
+roles[, 3:6] <- "a value"
+roles[1, 3:6] <- "names the sample"
+drawCells(cells, roles, perRow = 4)
+```
+
+```{r shape-columns}
+byMetabolite <- readTable(
+    "one-header-row.csv", samplesIn = "columns", featureId = "metabolite",
+    annotation = "class", values = 3:6, steps = character()
+)
+```
+
+`values = 3:6` names the value columns by their position: the third to
+the sixth column. Nothing in this file says what each sample is, so the
+reader's last note says that it took every sample to be a study sample.
+If you have a table of the samples, give it as `sampleData`, as for the
+recommended format. More: [Tell the reader what your table
+is](from-a-spreadsheet.html#tell-the-reader-what-your-table-is).
+
+### Several header rows: sample information on top
+
+As the shape above, but one or more rows above the sample IDs describe
+the samples, for example their group.
+
+You have this shape if rows at the top of your table give a group, a type
+or a batch for each sample column.
+
+```{r shape-header-rows-figure, echo = FALSE, fig.width = 6, fig.height = 2.3, fig.cap = "Several header rows: the first gives the group of each sample, the second its sample ID.", fig.alt = "A grid of five rows. The first row reads group, an empty cell, control, control, treated, treated. The second reads metabolite, class, S01 to S04. Three rows of metabolites follow."}
+cells <- fileCells("header-rows.csv")
+roles <- noRoles(cells)
+roles[, 1] <- "names the metabolite"
+roles[, 2] <- "describes the metabolite"
+roles[, 3:6] <- "a value"
+roles[1, ] <- NA
+roles[1, 3:6] <- "describes the sample"
+roles[2, 3:6] <- "names the sample"
+drawCells(cells, roles, headerRows = 1:2)
+```
+
+```{r shape-header-rows}
+withGroups <- readTable(
+    "header-rows.csv", samplesIn = "columns", headerRows = 2,
+    sampleInfoRows = c(group = 1), featureId = 1, annotation = 2,
+    values = 3:6, steps = character()
+)
+withGroups$group
+```
+
+`headerRows = 2` says that the table has two header rows.
+`sampleInfoRows = c(group = 1)` says that the first of them gives each
+sample's group. The sample IDs come from the last header row. More: [Tell
+the reader what your table
+is](from-a-spreadsheet.html#tell-the-reader-what-your-table-is).
+
+### A title above the table, or several tables
+
+The table does not start in the first row: a title or a note stands above
+it, or several tables stand one under another.
+
+You have this shape if the sheet holds anything besides the one table you
+want to read.
+
+```{r shape-range-figure, echo = FALSE, fig.width = 6, fig.height = 3.2, fig.cap = "A title above each of two tables. The black outline marks the first table, without its title: the cells A2 to E5.", fig.alt = "A grid of eleven rows. Row 1 holds the title Peak areas. Rows 2 to 5 hold a table of three metabolites and four samples, outlined in black. Row 6 is empty. Row 7 holds a second title, and rows 8 to 11 a second table."}
+cells <- fileCells("title-and-tables.csv")
+roles <- noRoles(cells)
+roles[2:5, 1] <- "names the metabolite"
+roles[2:5, 2:5] <- "a value"
+roles[2, 2:5] <- "names the sample"
+drawCells(cells, roles, headerRows = 2,
+          table = c(top = 2, left = 1, bottom = 5, right = 5))
+```
+
+```{r shape-range}
+firstTable <- readTable(
+    "title-and-tables.csv", range = "A2:E5", samplesIn = "columns",
+    featureId = "metabolite", values = 2:5, steps = character()
+)
+```
+
+`range = "A2:E5"` names the rectangle of cells that is the table, as a
+spreadsheet program writes it: the top-left cell, a colon, the
+bottom-right cell. It starts at the header row, below the title. In a
+workbook, `sheet` names the sheet as well. More: [A sheet with several
+tables](from-a-spreadsheet.html#a-sheet-with-several-tables) and [No
+rectangle](from-a-spreadsheet.html#no-rectangle).
+
+### One row per sample
+
+Each row is a sample, and each value column is a metabolite.
+
+You have this shape if the sample IDs run down the first column and the
+metabolite names run across the first row.
+
+```{r shape-rows-figure, echo = FALSE, fig.width = 5, fig.height = 2.3, fig.cap = "One row per sample.", fig.alt = "A grid of five rows. The first row reads sampleId, group, Alanine, Citrate, Lactate. Each row below holds a sample ID, its group and up to three numbers; one cell is empty."}
+cells <- fileCells("one-row-per-sample.csv")
+roles <- noRoles(cells)
+roles[, 1] <- "names the sample"
+roles[, 2] <- "describes the sample"
+roles[, 3:5] <- "a value"
+roles[1, 3:5] <- "names the metabolite"
+drawCells(cells, roles, perRow = 2)
+```
+
+```{r shape-rows}
+bySample <- readTable(
+    "one-row-per-sample.csv", samplesIn = "rows", sampleId = "sampleId",
+    sampleInfo = "group", values = 3:5, steps = character()
+)
+```
+
+`samplesIn = "rows"` says that each row is a sample. `sampleId` names the
+column of sample IDs, and `sampleInfo` the columns that describe the
+samples. More: [One row per
+sample](from-a-spreadsheet.html#one-row-per-sample).
+
+### One row per value
+
+Each row holds one value: its metabolite, its sample and the number. This
+shape is also called *long*.
+
+You have this shape if your table has one column of metabolite names, one
+column of sample IDs and one column of values, and each metabolite appears in
+multiple rows.
+
+```{r shape-long-figure, echo = FALSE, fig.width = 4.5, fig.height = 3.8, fig.cap = "One row per value.", fig.alt = "A grid of twelve rows and three columns: metabolite, sample, value. Each row below the first names a metabolite, a sample and one number. Citrate has no row for the sample S02."}
+cells <- fileCells("one-row-per-value.csv")
+roles <- noRoles(cells)
+roles[, 1] <- "names the metabolite"
+roles[, 2] <- "names the sample"
+roles[, 3] <- "a value"
+drawCells(cells, roles, perRow = 2)
+```
+
+```{r shape-long}
+byValue <- readTable(
+    "one-row-per-value.csv", samplesIn = "long",
+    long = c(feature = "metabolite", sample = "sample", value = "value"),
+    steps = character()
+)
+```
+
+`long` names the three columns: the metabolite, the sample and the value.
+Citrate has no row for the sample S02, and the reader counts that place
+as missing. More: [One row per
+value](from-a-spreadsheet.html#one-row-per-value).
+
+If your table fits none of these shapes, see [If your table fits none of
+this](from-a-spreadsheet.html#if-your-table-fits-none-of-this).
+
+## What the reader cannot check for you
+
+The reader reads what the file holds. It cannot know what the file
+should have held. Among the mistakes it cannot see are these three:
+
+- A name that a spreadsheet program changed before the file was
+  saved: if the file holds `7` where you typed `007`, the reader reads
+  `7`. That is why the rules above say: format the name column as text
+  first.
+- In a text file, a line whose mistakes leave it with the same number of
+  fields as the other lines: a *field* is one cell of a line, the text
+  between two commas. The reader stops at a line that holds more or fewer
+  fields than
+  the others. A line that lost one field and gained another keeps its
+  number. Examples are a lost value and a thousands comma (`1,234`) in the
+  same line, or a lost value and an empty field added at the end of the
+  line. Such a line is read as it stands, and its values land in other
+  columns.
+- A header row of sample information that lost a field: header rows
+  may be shorter than the lines below them, so the reader cannot see
+  that one lost a field. The row then gives its entries to other samples.
+  In the file below, the group row of the file `header-rows.csv` has lost
+  the group of S02:
+
+```{r lost-field}
+writeLines(c(
+    "group,,control,treated,treated",
+    "metabolite,class,S01,S02,S03,S04",
+    "Alanine,amino acid,312.4,298.7,402.9,388.1",
+    "Citrate,organic acid,102.3,,131.4,127.9",
+    "Lactate,organic acid,1450.7,1398.2,1876.4,1923.1"
+), "header-rows-lost.csv")
+
+shifted <- readTable(
+    "header-rows-lost.csv", samplesIn = "columns", headerRows = 2,
+    sampleInfoRows = c(group = 1), featureId = 1, annotation = 2,
+    values = 3:6, steps = character()
+)
+SummarizedExperiment::colData(shifted)
+```
+
+The reader reads the file without a stop: S02 is now in the group
+"treated", and S04 has no group. This is one reason the recommended
+format keeps the sample information in a sheet of its own, one row per
+sample.
+
+A text file saved from a sheet with merged group headings is a second
+case of the same kind: only the first sample under each heading keeps the
+group, and the others get none.
+
+So before you go on, look at `colData(x)`, the table of the samples, and
+read the reader's closing message.
+
+## Where next
+
+- The reader in depth, and what to do when it stops: [From your
+  spreadsheet to MastroLab](from-a-spreadsheet.html).
+- What each column of the sample table makes possible, and designs without
+  pooled QCs: [Preparing your data](preparing-your-data.html).
+
+## Session info
+
+```{r session-info}
+sessionInfo()
+```

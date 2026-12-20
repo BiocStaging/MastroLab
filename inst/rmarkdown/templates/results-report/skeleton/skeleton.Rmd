@@ -1,0 +1,218 @@
+---
+title: "`r params$reportTitle`"
+date: "`r params$reportData$generatedAt`"
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+    self_contained: true
+    mathjax: null
+params:
+  mastroObject: NULL
+  reportData: NULL
+  reportTitle: "MastroLab Statistical & Robustness Report"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+    echo = FALSE,
+    message = FALSE,
+    warning = FALSE,
+    fig.width = 7.0,
+    fig.height = 4.5
+)
+repData <- params$reportData
+xObj <- params$mastroObject
+
+## Draws a plot, or says in the report that it could not be drawn and why.
+drawOrExplain <- function(makePlot, what) {
+    res <- tryCatch(
+        {
+            p <- makePlot()
+            print(p)
+            NULL
+        },
+        error = function(e) conditionMessage(e)
+    )
+    if (!is.null(res)) {
+        why <- gsub("[[:space:]]+", " ", res)
+        cat(sprintf(
+            "\n\n> **%s could not be drawn.** Reason: %s\n\n", what, why
+        ))
+    } else {
+        cat("\n\n")
+    }
+}
+
+printNote <- function(txt) {
+    if (length(txt) == 1L && nzchar(txt)) {
+        cat(sprintf("> %s\n\n", txt))
+    }
+}
+
+recVers <- repData$recordedVersions
+recTxt <- if (length(recVers) == 0L) {
+    "(not recorded)"
+} else {
+    paste(recVers, collapse = ", ")
+}
+```
+
+## Overview
+
+- **MastroLab version(s) recorded in the provenance log:** `r recTxt`
+- **Report generated with MastroLab:** `r repData$mastroVersion`
+- **Dataset:** `r repData$nFeatures` features x `r repData$nSamples` samples
+- **Embeddings:** `r if (length(repData$embeddings) > 0) paste(repData$embeddings, collapse = ", ") else "(none)"`
+
+```{r layersTable}
+knitr::kable(
+    repData$layers, row.names = FALSE, caption = "Assay layer lineage"
+)
+```
+
+## Methods text
+
+`r repData$methods$text`
+
+```{r featureSections, results='asis'}
+for (nm in names(repData$featureResults)) {
+    item <- repData$featureResults[[nm]]
+    meta <- item$metadata
+    isUni <- identical(meta$verb, "testContrast") ||
+        identical(meta$verb, "testANOVA")
+    if (isUni) {
+        cat(sprintf(
+            "\n\n## Univariate analysis: `%s` (`%s`)\n\n", nm, meta$method
+        ))
+        printNote(item$flagNote)
+        cat(
+            knitr::kable(
+                item$topTable, align = "r",
+                caption = sprintf(
+                    paste(
+                        "Top features for %s (p- and q-values in",
+                        "scientific notation)"
+                    ),
+                    nm
+                )
+            ),
+            sep = "\n"
+        )
+        cat("\n\n")
+        if (!is.null(xObj) && identical(meta$verb, "testContrast")) {
+            drawOrExplain(
+                function() MastroLab::plotVolcano(xObj, nm),
+                sprintf("The volcano plot of `%s`", nm)
+            )
+        }
+    }
+    if (identical(meta$verb, "testDetection")) {
+        cat(sprintf(
+            "\n\n## Detection: `%s` (`%s`)\n\n", nm, meta$method
+        ))
+        printNote(item$flagNote)
+        cat(
+            knitr::kable(
+                item$topTable, align = "r",
+                caption = sprintf(
+                    paste(
+                        "Features with the smallest p-values for %s",
+                        "(p-values in scientific notation)"
+                    ),
+                    nm
+                )
+            ),
+            sep = "\n"
+        )
+        cat("\n\n")
+        if (!is.null(xObj)) {
+            drawOrExplain(
+                function() MastroLab::plotDetection(xObj, nm),
+                sprintf("The detection plot of `%s`", nm)
+            )
+        }
+    }
+}
+```
+
+```{r modelSections, results='asis'}
+for (nm in names(repData$modelValidations)) {
+    vObj <- repData$modelValidations[[nm]]
+    cat(sprintf("\n\n## Supervised model validation: `%s`\n\n", nm))
+    printNote(repData$notes$models[[nm]]$flagNote)
+    cat(
+        knitr::kable(
+            repData$notes$models[[nm]]$summaryTable,
+            row.names = FALSE, align = "r"
+        ),
+        sep = "\n"
+    )
+    cat("\n\n")
+    printNote(repData$notes$models[[nm]]$cvAnovaNote)
+}
+```
+
+```{r robustnessSections, results='asis'}
+for (nm in names(repData$robustness)) {
+    rObj <- repData$robustness[[nm]]
+    cat(sprintf("\n\n## Cross-pipeline robustness: `%s`\n\n", nm))
+    printNote(repData$notes$robustness[[nm]]$flagNote)
+    cat(sprintf("%s\n\n", rObj$sentence))
+    cat(
+        knitr::kable(
+            repData$notes$robustness[[nm]]$pipelineTable,
+            row.names = FALSE, align = "r"
+        ),
+        sep = "\n"
+    )
+    cat("\n\n")
+    wDf <- rObj$pipelineWarnings
+    if (!is.null(wDf) && nrow(wDf) > 0L) {
+        cat("Warnings raised inside the pipelines and their tests:\n\n")
+        cat(
+            knitr::kable(
+                data.frame(
+                    warning = gsub("[[:space:]]+", " ", wDf$message),
+                    pipelines = wDf$pipelines
+                ),
+                row.names = FALSE
+            ),
+            sep = "\n"
+        )
+        cat("\n\n")
+    }
+    if (!is.null(xObj)) {
+        robustnessPlots <- list(
+            specCurve = MastroLab::plotSpecCurve,
+            volcano = MastroLab::plotRobustnessVolcano,
+            stageVariance = MastroLab::plotStageVariance
+        )
+        for (tp in names(robustnessPlots)) {
+            drawOrExplain(
+                function() robustnessPlots[[tp]](xObj, nm),
+                sprintf("The `%s` plot of `%s`", tp, nm)
+            )
+        }
+    }
+}
+```
+
+## BibTeX references
+
+```{r bibtexOut, results='asis'}
+doiOnly <- repData$methods$doiOnly
+if (length(doiOnly) > 0L) {
+    cat(sprintf(
+        paste(
+            "> **%d reference(s) below are DOI-only** (no verified full",
+            "reference is on file): %s. Complete them from the DOI before",
+            "use.\n\n"
+        ),
+        length(doiOnly), paste(doiOnly, collapse = ", ")
+    ))
+}
+if (nzchar(repData$methods$bibtex)) {
+    cat("```bibtex\n", repData$methods$bibtex, "\n```\n", sep = "")
+}
+```

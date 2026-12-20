@@ -1,0 +1,21 @@
+file,theme,role,visible_words,alt_text,source_of_words,bytes
+man/figures/banner-light.svg,light,banner,"MastroLab: Quality Control, Processing and Statistics for Metabolomics; Open the website →","MastroLab: Quality Control, Processing and Statistics for Metabolomics",DESCRIPTION Package + Title; link pill,18944
+man/figures/banner-dark.svg,dark,banner,"MastroLab: Quality Control, Processing and Statistics for Metabolomics; Open the website →","MastroLab: Quality Control, Processing and Statistics for Metabolomics",DESCRIPTION Package + Title; link pill,18933
+man/figures/rule-light.svg,light,limb rule,,,decorative,1494
+man/figures/rule-dark.svg,dark,limb rule,,,decorative,1494
+man/figures/ring-1.svg,both,heading ring,,,decorative,189
+man/figures/ring-2.svg,both,heading ring,,,decorative,189
+man/figures/ring-3.svg,both,heading ring,,,decorative,189
+man/figures/ring-4.svg,both,heading ring,,,decorative,189
+man/figures/btn-start.svg,both,link button,Run your first analysis →,Run your first analysis,README link 1,3036
+man/figures/btn-import-light.svg,light,link button,Import your spreadsheet,Import your spreadsheet,README link 2,3547
+man/figures/btn-import-dark.svg,dark,link button,Import your spreadsheet,Import your spreadsheet,README link 2,3547
+man/figures/btn-workflow-light.svg,light,link button,Choose a workflow for your study,Choose a workflow for your study,README link 3,3852
+man/figures/btn-workflow-dark.svg,dark,link button,Choose a workflow for your study,Choose a workflow for your study,README link 3,3852
+man/figures/badge-license.svg,both,badge,license | MIT,License: MIT,DESCRIPTION License,2210
+man/figures/badge-r.svg,both,badge,R | >= 4.6.0,R >= 4.6.0,DESCRIPTION Depends,1831
+man/figures/foot-light.svg,light,foot,,,decorative,950
+man/figures/foot-dark.svg,dark,foot,,,decorative,950
+man/figures/logo.svg,light,Package hex logo,MastroLab,MastroLab hex logo: The Meridian M astrolabe,DESCRIPTION Package,8567
+pkgdown/assets/og-card.png,light,website share card (1200x630),"Metabolomics × Astrolabe · R Package | Navigate metabolomics by evidence. | Label-free method benchmarking, cross-pipeline multiverse robustness, journal-sized figures, and provenance-backed Methods text. | 39 plot functions | 68 registered methods | 26 tutorials & guides | MastroLab · moutazhelal.github.io/MastroLab | The Meridian M | MastroLab | One S4 object (MastroExperiment), non-destructive QC, nothing guessed from sample names. | House Figure System | style = ""mastro"" | ""ring""","MastroLab share card: the Meridian M emblem, the package name and three counts (plot functions, registered methods, tutorials and guides)",pkgdown/build-og-card.py (counts computed from the package sources),226367
+pkgdown/social-preview.png,light,repository share card (1280x640),"Metabolomics × Astrolabe · R Package | Navigate metabolomics by evidence. | Label-free method benchmarking, cross-pipeline multiverse robustness, journal-sized figures, and provenance-backed Methods text. | 39 plot functions | 68 registered methods | 26 tutorials & guides | MastroLab · moutazhelal.github.io/MastroLab | The Meridian M | MastroLab | One S4 object (MastroExperiment), non-destructive QC, nothing guessed from sample names. | House Figure System | style = ""mastro"" | ""ring""","MastroLab share card: the Meridian M emblem, the package name and three counts (plot functions, registered methods, tutorials and guides)",pkgdown/build-og-card.py (counts computed from the package sources),225277

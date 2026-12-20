@@ -1,0 +1,12 @@
+# Shared output options for every vignette (rmarkdown merges this file with
+# each document's YAML; fields set in a document's own YAML override these).
+# Figures are PNG at 1.25 x the 96 dpi they are shown at (rmarkdown's default
+# is 2 x): sharp enough on high-density screens, and the built tutorials,
+# which embed every figure, stay small enough for the 5 MB source tarball.
+# `theme: null` leaves the Bootstrap framework out of each page (about 175 KB
+# a page in the tarball, about 1.4 MB across the eight package vignettes);
+# `tutorial.css` holds the few rules that the Bioconductor style builds on.
+BiocStyle::html_document:
+  fig_retina: 1.25
+  theme: null
+  css: tutorial.css

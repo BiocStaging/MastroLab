@@ -1,0 +1,443 @@
+---
+title: "Choosing processing methods with evidence"
+output: BiocStyle::html_document
+vignette: >
+  %\VignetteIndexEntry{Choosing processing methods with evidence}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+    collapse = TRUE,
+    comment = "#>"
+)
+```
+
+## What you will learn
+
+Every pretreatment choice (sample normalization, intensity transformation, and
+feature scaling) alters downstream fold changes, correlations, and biomarker
+rankings (van den Berg et al., 2006; Low et al., 2024). This
+tutorial shows how to:
+
+1. Check which processing methods your dataset supports via `listMethods()` and
+   `methodInfo()`.
+2. Benchmark candidate normalizations with `assessNormalization()`, which ranks
+   only against a measured dilution factor and shows symmetry and disagreement
+   diagnostics otherwise. Inspect the diagnostic numbers that
+   `assessTransformation()` and `assessScaling()` show (numbers only), and
+   evaluate multi-step pipelines with `assessPipelines()` and `assessStep()`.
+3. Inspect diagnostic figures with `plotSymmetry()`, `plotDisagreement()`, and
+   `plotMeanSD()`. Review assessment summaries with
+   `plotAssessmentDifferences()` and `plotAssessmentSummary()`, and assemble
+   reports with `reportAssessment()`. Then apply your chosen pipeline with
+   `mastroPipeline()`, `pretreat()`, and `pipelineOf()`.
+
+## Before you start
+
+MastroLab checks scale and metadata requirements before running any processing
+or assessment verb:
+
+- Positive and negative ion modes (`rowData(x)$ionMode`) are normalized and
+  calibrated separately so per-mode ionization fluctuations do not mix.
+- Internal standards in `altExp(x, "internal_standards")` stay synchronized;
+  each processing method declares how (`sameFactors`, `apply`, `source`,
+  `skip`, or `none`).
+- Assessment does not modify assay layers: candidate methods run on pure matrix
+  slices and record `"ok"`, `"excluded"`, or `"failed"` rows in `results(x)`.
+
+## The pipeline
+
+```
+(with pooled QCs: assessDrift() -> correctDrift() -> qcMetrics(from = "driftCorrected") -> filterFeatures())
+qcMetrics() -> filterFeatures() -> assessNormalization() / assessTransformation() / assessPipelines()
+                                -> plotAssessmentDifferences() / reportAssessment() -> mastroPipeline() -> pretreat()
+```
+
+## The data
+
+We generate a two-batch untargeted LC-MS cohort with both ion modes, pooled QCs
+(`qcEvery = 3L`, five pooled QCs per batch so six can be held out), measured
+`osmolality`, and spiked internal standards using `simulateMetabolomics()`.
+
+Because the cohort has pooled QCs and injection order, we assess within-batch
+signal drift first. Here `"linear"` scored best on held-out QC RSD (reducing it
+by more than 10%), yet `"none"` stayed inside the bootstrap top group, so the
+comparison could not separate the candidates and `suggested(sim, "assessDrift")`
+returns `NA`. Rather than applying the best-scoring candidate when the check
+declined to trust that separation, this workflow falls back to `"loess"` as a
+stated default (not tested on these data). We still read
+`results(sim, "assessDrift")$summary` and inspect `plotRunOrder(sim)` to see
+the injection-order trajectory before computing QC metrics and filtering
+features on `"driftCorrected"`. Here `nBoot = 200L` is small to keep this page
+fast; an analysis uses the default (`10000L` for `assessDrift()`). Called
+without `candidates`, `assessDrift()` compares every registered drift method
+except `"tGAM"`, which is slow to refit and is compared when it is named in
+`candidates`:
+
+```{r load-data, fig.alt = "Run-order signal trajectory across pooled QCs and study samples by batch, inspected when assessDrift returns NA."}
+library(MastroLab)
+
+sim <- simulateMetabolomics(
+    nFeatures = 180L,
+    nSamplesPerGroup = 10L,
+    nBatches = 2L,
+    qcEvery = 3L,
+    nInternalStandards = 10L,
+    seed = 2026L
+)
+sim <- assessDrift(
+    sim, candidates = c("none", "linear", "loess"),
+    nBoot = 200L, seed = 2026L, verbose = FALSE
+)
+driftMethod <- suggested(sim, "assessDrift")
+driftMethod
+results(sim, "assessDrift")$summary
+plotRunOrder(qcMetrics(sim, from = "raw", verbose = FALSE))
+if (is.na(driftMethod)) driftMethod <- "loess"
+
+sim <- correctDrift(sim, method = driftMethod, verbose = FALSE)
+sim <- qcMetrics(sim, from = "driftCorrected", verbose = FALSE)
+sim <- filterFeatures(sim, verbose = FALSE)
+```
+
+The warnings printed by `correctDrift(method = "loess")` above reflect the
+small QC count of this simulated cohort (five pooled QCs per batch): LOESS
+falls back from degree 2 to degree 1 and widens its span when fewer than six
+pooled QCs are observed in a batch, leaves sparse features with fewer than
+three observed QCs in a batch uncorrected ("had no trend removed"), clamps
+study injections placed outside the first or last QC of a batch to the nearest
+boundary QC, and reports the same degree-1 fit on the ten spiked internal
+standards in `altExp(sim, "internal_standards")`.
+
+## Step by step
+
+### 1. Inspect available methods and their evidence grades
+
+Pass `sim` to `listMethods()` to inspect evidence grades (A–C), complexity
+tiers (0–5), label dependence, and whether `sim` satisfies each method's needs:
+
+```{r list-methods}
+normMenu <- listMethods("normalization", x = sim)
+normMenu[, c("id", "scale", "complexity", "usesLabels", "grade", "available")]
+invisible(methodInfo("pqn"))
+```
+
+### 2. Assess sample normalization with and without `measuredFactor`
+
+Without an external physiological dilution measurement, QC RSD and study-sample
+relative log expression (RLE)
+cannot distinguish unbiased from composition-biased normalizers (Low et al.,
+2024). Post-hoc sample normalizations (`"pqn"`, `"mdfc"`, `"median"`, and
+related methods) can also agree with one another simply because they share one
+assumption (that most metabolites are unchanged between groups and the changes
+are balanced), so agreement among them is not independent confirmation of that
+assumption. `assessNormalization()` therefore withholds ranking
+when `measuredFactor = NULL` and reports Low et al.'s symmetry factor and
+cross-method disagreement (%):
+
+```{r assess-norm-unranked, fig.alt = "Symmetry factor plot from assessNormalization showing each study sample's symmetry factor against the balanced-regulation band."}
+sim <- assessNormalization(
+    sim,
+    candidates = c("none", "totalSum", "median", "pqn", "mdfc"),
+    name = "normNoFactor",
+    verbose = FALSE
+)
+results(sim, "normNoFactor")$diagnostics$methodDisagreement$medianPct
+plotSymmetry(sim, "normNoFactor")
+```
+
+The symmetry plot shows each study sample's symmetry factor under every
+candidate. `plotDisagreement()` draws how far the candidate methods disagree
+on each study sample's dilution factor; we keep it as an object and look at
+its data:
+
+```{r assess-norm-disagreement}
+pDisagreement <- plotDisagreement(sim, "normNoFactor")
+head(plotData(pDisagreement))
+```
+
+#### Choosing between PQN, MDFC, and measured factors (with or without QCs or controls)
+
+- `"pqn"` (Grade A) divides each sample by its median quotient against
+  a reference spectrum (Dieterle et al., 2006) and is the general
+  default for balanced cohorts (Vu et al., 2018; Brix et al., 2024;
+  Roquencourt et al., 2024; Tseng et al., 2025). Every run computes
+  Low et al. (2024)'s symmetry factor against a sampling-aware band (at least
+  `[0.80, 1.25]`, widened automatically for smaller feature counts and wide
+  feature spread) and warns when non-blank samples lie outside it.
+- `"mdfc"`, Grade C (Yu & Huan, 2022; Low et al., 2024), estimates each
+  sample's dilution factor from the kernel-density mode of log2 quotients
+  (`bw = 0.30`). Do not switch to `"mdfc"` on a symmetry warning alone: inspect
+  `plotSymmetry()` and `plotDisagreement()`, anchor to `"measuredFactor"` when
+  available, or compare `"pqn"` and `"mdfc"` in `assessRobustness()` (where
+  `"mdfc"` assumes the mode of log2 quotients is formed by unchanged features).
+- `"measuredFactor"` is preferred when you measured physical dilution (e.g.,
+  urine osmolality, specific gravity, dry weight, or cell count).
+- Neither `"pqn"` nor `"mdfc"` requires pooled QCs or a control group. By
+  default (`reference = "all"`), MastroLab builds the reference spectrum from
+  all active non-blank samples (`processBlank` and `solventBlank` injections
+  are excluded so blank background does not distort the reference). Pass `reference = "pooledQC"`
+  when you have QCs and want a technical-only reference, or `reference = "study"`
+  for study samples only; naming a biological group level is allowed but flags
+  the layer as label-aware.
+
+When an external measurement such as urine `osmolality` is available, pass
+`measuredFactor = "osmolality"` to rank normalizers on centered log2 factor
+agreement. Here `nBoot = 200L` is small to keep this page fast; an analysis
+uses the default (`10000L` when `measuredFactor` is supplied, `1000L`
+otherwise):
+
+```{r assess-norm-ranked, fig.alt = "Paired-bootstrap difference plot from assessNormalization comparing candidate normalization methods against the top method on measured osmolality agreement."}
+sim <- assessNormalization(
+    sim,
+    candidates = c("none", "totalSum", "median", "pqn", "mdfc"),
+    measuredFactor = "osmolality",
+    nBoot = 200L,
+    seed = 42L,
+    verbose = FALSE
+)
+suggested(sim, "assessNormalization")
+plotAssessmentDifferences(sim, "assessNormalization")
+```
+
+### 3. Inspect transformation and feature-scaling diagnostics
+
+A ranked check splits its resamples into two halves and names a method only
+when both halves agree with the full set (see `?assessStep`). Before applying
+normalization below, we handle `NA` in plain R. If `assessNormalization()` with
+a `measuredFactor` returns `NA`, this workflow falls back to `"pqn"` as this
+tutorial's default.
+
+`assessTransformation()` computes leave-one-QC-out cross-fitted Decile SD
+Dispersion (`decileSDCV`) across 10 raw-abundance deciles. Under the default
+`goal = "foldChange"`, it marks transforms that drop log fold-change units
+(`rankINT`, `boxCox`, `yeoJohnson`) as incompatible with fold changes.
+The transformation check shows these diagnostic numbers only and names no
+method (`suggested()` returns `NA`), so this workflow applies `"log"` as this
+tutorial's default.
+Likewise, `assessScaling()` reports diagnostic numbers only and names no method;
+`"pareto"` is applied below for multivariate analysis:
+
+```{r assess-transform-scaling, fig.alt = c("Mean-SD trend plot from assessTransformation comparing variance stabilization across candidate transformations.", "Assessment summary plot from assessScaling comparing scaling candidates on loading concentration (Gini) against PC1-PC2 variance explained.")}
+normMethod <- suggested(sim, "assessNormalization")
+if (is.na(normMethod)) {
+    normMethod <- "pqn"
+}
+simNorm <- normalizeSamples(
+    sim, method = normMethod,
+    reference = "pooledQC", verbose = FALSE
+)
+simNorm <- assessTransformation(
+    simNorm,
+    candidates = c("none", "sqrt", "log", "glog", "rankINT"),
+    seed = 42L,
+    verbose = FALSE
+)
+results(simNorm, "assessTransformation")$table[, c(
+    "candidate", "decileSDCV", "suggestable"
+)]
+plotMeanSD(simNorm, "assessTransformation")
+
+simTrans <- transformValues(
+    simNorm, method = "log",
+    verbose = FALSE
+)
+simTrans <- assessScaling(
+    simTrans,
+    candidates = c("none", "center", "pareto", "auto", "robust"),
+    verbose = FALSE
+)
+simTrans <- assessStep(
+    simTrans,
+    step = "scaling",
+    candidates = c("none", "pareto", "auto"),
+    name = "scalingQuick",
+    verbose = FALSE
+)
+plotAssessmentSummary(simTrans, "assessScaling")
+simScaled <- scaleFeatures(simTrans, method = "pareto", verbose = FALSE)
+layers(simScaled)
+```
+
+### 4. Benchmark multi-step grids on a shared-prefix tree (`assessPipelines()`)
+
+`assessPipelines()` computes each shared upstream step once and assembles
+`$passingPipelines` for downstream multiverse robustness checks, plus an
+assessment summary via `reportAssessment()`. Without a `measuredFactor`, `assessPipelines()` gates pipelines by the drift
+check only and declines when fewer than 5 pooled QCs can be held out. Batch
+correction, transformation, and normalization without a measured factor are not
+gated and pass together as sources of sensitivity.
+
+Here `measuredFactor = "osmolality"`
+gates the normalization stage: `"pqn"` beats `"mdfc"` on osmolality agreement
+(filtering out `P02` and `P04`), while transformation (`"log"` vs `"glog"`)
+stays ungated, so only the two `"pqn"` pipelines (`P01` and `P03`) pass
+together, `suggested()` returns `NULL`, and the summary states that
+transformation is not gated and is carried into `assessRobustness()`.
+Here `nBoot = 60L` is small to keep this page fast; an analysis uses the
+default (`5000L` when the grid can rank):
+
+```{r assess-pipelines}
+simGrid <- assessPipelines(
+    sim,
+    normalization = c("pqn", "mdfc"),
+    transformation = c("log", "glog"),
+    measuredFactor = "osmolality",
+    nBoot = 60L,
+    seed = 2026L,
+    verbose = FALSE
+)
+gridRes <- results(simGrid, "assessPipelines")
+gridRes$summary
+bestPipe <- suggested(simGrid, "assessPipelines")
+if (is.null(bestPipe)) {
+    names(gridRes$passingPipelines)
+} else {
+    bestPipe$hash
+}
+repSum <- reportAssessment(simGrid, verbose = FALSE)
+names(repSum$assessments)
+```
+
+`suggested(simGrid, "assessPipelines")` returns `NULL` for an unranked grid, a
+grid with an ungated stage such as transformation, too few held-out QCs, or
+split resample halves. In those cases, read
+`results(simGrid, "assessPipelines")$passingPipelines` (or `$candidateSet` when
+the halves disagreed) and carry those pipelines into `assessRobustness()`.
+
+### 5. Apply your chosen pipeline with `mastroPipeline()`, `pretreat()`, and `pipelineOf()`
+
+On `exampleData()`, `assessDrift()` suggests `"none"`, so `correctDrift()`
+passes the values through unchanged. (When `assessDrift()` returns `NA` on
+another dataset, the workflow falls back to `"loess"` as a stated default, not
+tested on those data, and you should still read
+`results(x, "assessDrift")$summary` and inspect `plotRunOrder(x)`, as above.)
+
+For univariate contrast testing (`testContrast()`), stop the pipeline at the
+transformed, unimputed layer so the contrast tests the values as measured. Use
+`imputeMissing()` on a branch where a downstream model (such as PLS-DA or
+OPLS-DA) requires a complete layer: `fitPLSDA()` and `fitOPLSDA()` scale inside
+cross-validation folds by default (with `from = NULL`, they step back past
+`"scaled"` while keeping `"imputed"`, and refuse an explicitly named `"scaled"`
+layer), whereas `fitPCA()` reads the newest layer without stepping back,
+handling missing values via NIPALS and scaling internally unless the layer is
+already `"scaled"`. Below we build an imputed, Pareto-scaled branch explicitly
+(again using `nBoot = 200L` in `assessDrift()` to keep this page fast; an
+analysis uses the default `10000L`):
+
+```{r pipeline-demo}
+simClean <- exampleData()
+simClean <- assessDrift(
+    simClean, candidates = c("none", "linear", "loess"),
+    nBoot = 200L, seed = 42L, verbose = FALSE
+)
+driftMethod <- suggested(simClean, "assessDrift")
+if (is.na(driftMethod)) driftMethod <- "loess"
+simClean <- correctDrift(simClean, method = driftMethod, verbose = FALSE)
+simClean <- qcMetrics(simClean, from = "driftCorrected", verbose = FALSE)
+simClean <- filterFeatures(simClean, verbose = FALSE)
+
+pipe <- mastroPipeline(
+    normalizeSamples = list(method = "pqn", reference = "pooledQC"),
+    transformValues = "log"
+)
+simProcessed <- pretreat(simClean, pipe, keepLayers = "all", verbose = FALSE)
+layers(simProcessed)
+
+reconstructed <- pipelineOf(simProcessed, "transformed")
+fullPipe <- mastroPipeline(
+    correctDrift = driftMethod,
+    normalizeSamples = list(method = "pqn", reference = "pooledQC"),
+    transformValues = "log"
+)
+identical(reconstructed$hash, fullPipe$hash)
+
+## Separate imputed, Pareto-scaled branch (with from = NULL, fitPLSDA/fitOPLSDA
+## step back past "scaled" and keep "imputed"; fitPCA reads the newest layer):
+simForPCA <- imputeMissing(simProcessed, method = "halfMin", verbose = FALSE)
+simForPCA <- scaleFeatures(simForPCA, method = "pareto", verbose = FALSE)
+```
+
+On the filtered `exampleData()`, all study and pooled-QC samples stay within
+PQN's expected symmetric range (process blanks are excluded from the symmetry
+check). When PQN does raise a symmetry warning on your own data, inspect
+`plotSymmetry()` and `plotDisagreement()` before changing normalizers.
+
+## What to look for
+
+- Watch `symmetryFactor` and method disagreement. When study samples fall
+  outside the expected symmetric band (at least `[0.80, 1.25]`) or disagreement
+  exceeds ~15%, avoid `totalSum` and compare `"pqn"`, `"mdfc"`, or
+  `"measuredFactor"` in `assessRobustness()` rather than switching methods on a
+  single warning.
+- In `plotMeanSD()`, a horizontal curve across deciles 1–10 confirms
+  homoscedastic variance across low- and high-abundance features.
+
+## Common pitfalls
+
+- Do not rank sample normalizations on QC RSD alone: pooled QCs share identical
+  composition and score biased and unbiased normalizations identically.
+- Do not select complex models inside the uncertainty margin: MastroLab retains
+  all candidates whose 95% difference CI enters the 10% improvement margin and
+  suggests the lowest-complexity (0–5) label-free member.
+
+## What to report
+
+Report every candidate evaluated, any excluded/failed candidates and reasons,
+the primary criterion and bootstrap margin, the top-group methods, and the
+SHA-256 hash of the applied `mastroPipeline` (`pipelineOf(x)$hash`).
+
+## Functions used
+
+- `simulateMetabolomics()`, `exampleData()`, `qcMetrics()`, `filterFeatures()`
+- `listMethods()`, `methodInfo()`, `results()`
+- `assessDrift()`, `correctDrift()`, `assessNormalization()`, `assessStep()`
+- `assessTransformation()`, `assessScaling()`, `assessPipelines()`
+- `suggested()`, `reportAssessment()`
+- `plotRunOrder()`, `plotSymmetry()`, `plotDisagreement()`,
+  `plotAssessmentDifferences()`
+- `plotMeanSD()`, `plotAssessmentSummary()`, `plotData()`
+- `normalizeSamples()`, `transformValues()`, `imputeMissing()`, `scaleFeatures()`
+- `mastroPipeline()`, `pretreat()`, `pipelineOf()`, `layers()`
+
+## References
+
+- Brix F, Demetrowitsch T, Jensen-Kroll J, Zacharias HU, Szymczak S, Laudes M,
+  Schreiber S, Schwarz K (2024) Evaluating the effect of data merging and
+  postacquisition normalization on statistical analysis of untargeted
+  high-resolution mass spectrometry based urinary metabolomics data.
+  *Anal Chem* 96(1):33–40. `doi:10.1021/acs.analchem.3c01380`
+- Dieterle F, Ross A, Schlotterbeck G, Senn H (2006) Probabilistic quotient
+  normalization as robust method to account for dilution of complex biological
+  mixtures. Application in 1H NMR metabonomics. *Anal Chem* 78(13):4281–4290.
+  `doi:10.1021/ac051632c`
+- Low B, Wang Y, Zhao T, Yu H, Huan T (2024) Closing the knowledge gap of
+  post-acquisition sample normalization in untargeted metabolomics.
+  *ACS Meas Sci Au* 4(6):702–711. `doi:10.1021/acsmeasuresciau.4c00047`
+- Roquencourt C, Lamy E, Bardin E, Devillier P, Grassin-Delyle S (2024) A
+  benchmark study of data normalisation methods for PTR-TOF-MS exhaled breath
+  metabolomics. *J Breath Res* 18(1):016006. `doi:10.1088/1752-7163/ad08ce`
+- Tseng CY, Salguero JA, Breidenbach JD, Solomon E, Sanders CK, Harvey T,
+  Thornhill MG, Palmisano SJ, Sasiene ZJ, Blackwell BR, McBride EM, Luchini KA,
+  LeBrun ES, Alvarez M, Mach PM, Rivera ES, Glaros TG (2025) Evaluation of
+  normalization strategies for mass spectrometry-based multi-omics datasets.
+  *Metabolomics* 21(4):98. `doi:10.1007/s11306-025-02297-1`
+- van den Berg RA, Hoefsloot HCJ, Westerhuis JA, Smilde AK, van der Werf MJ
+  (2006) Centering, scaling, and transformations: improving the biological
+  information content of metabolomics data. *BMC Genomics* 7:142.
+  `doi:10.1186/1471-2164-7-142`
+- Vu T, Riekeberg E, Qiu Y, Powers R (2018) Comparing normalization methods and
+  the impact of noise. *Metabolomics* 14(8):108.
+  `doi:10.1007/s11306-018-1400-6`
+- Yu H, Huan T (2022) MAFFIN: metabolomics sample normalization using maximal
+  density fold change with high-quality metabolic features and corrected signal
+  intensities. *Bioinformatics* 38(13):3429–3437.
+  `doi:10.1093/bioinformatics/btac355`
+
+## Session info
+
+```{r session-info}
+sessionInfo()
+```

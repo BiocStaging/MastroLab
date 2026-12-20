@@ -1,0 +1,329 @@
+---
+title: "Drift and batch correction"
+output: BiocStyle::html_document
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+    collapse = TRUE,
+    comment = "#>"
+)
+```
+
+## What you will learn
+
+Multi-batch LC-MS and GC-MS studies experience two distinct technical artifacts:
+smooth within-batch signal drift along injection order, and step shifts in
+sensitivity or background between batches. This tutorial shows how to:
+
+1. Inspect run-order drift, batch confounding (`checkData()`), and internal
+   standard stability before correcting anything.
+2. Benchmark intra-batch drift smoothers on held-out interior QCs with
+   `assessDrift()`, `suggested()`, and `plotAssessmentDifferences()`, then
+   apply `correctDrift()`.
+3. Inspect out-of-sample inter-batch numbers with `assessBatch()`, which shows
+   held-out QC RSD and batch $R^2$ without naming a method. Apply
+   `correctBatch(method = "batchRatio")` as this tutorial's default, and
+   handle designs without pooled QCs.
+
+## Before you start
+
+- `assessDrift()` and `correctDrift()` need `colData(x)$injectionOrder` and
+  pooled QCs bracketing each batch (at least 5 held-out interior QCs across the
+  study for `assessDrift()` to rank, for example 7 pooled QCs in a single batch
+  or 5 per batch across two batches, and >= 8 pooled QCs per batch recommended
+  for non-linear splines and LOESS; Broadhurst et al., 2018). Without pooled
+  QCs, the only correcting method that runs is `method = "linear"` with
+  explicit `fitOn = "study"`; `"none"` is always available. Non-linear
+  curve methods (`"tGAM"`, `"loess"`, splines, and random
+  forests) require pooled QCs and refuse to fit on study samples spanning two
+  or more groups.
+- `assessBatch()` and `correctBatch()` require batch metadata or control
+  samples depending on the method. `"batchRatio"`, `"limmaBatch"`, and
+  `"combat"` need `colData(x)$batch` (>= 2 batches). `"ruvIS"` and `"ruvQC"`
+  need internal standards or pooled QCs on complete `"log"` layers.
+
+## The pipeline
+
+```
+checkData() -> assessDrift() -> correctDrift()
+    -> qcMetrics(from = "driftCorrected") -> (filterFeatures())
+    -> assessBatch() -> correctBatch()
+```
+
+## The data
+
+We simulate a two-batch cohort with within-batch drift affecting a subset of
+features and inter-batch shifts. A pooled QC follows every third study sample
+(`qcEvery = 3L`) and opens and closes each batch (`qcBrackets = TRUE`), so each
+batch of 10 study samples holds 5 pooled QCs:
+
+```{r simulate-drifted}
+library(MastroLab)
+
+cohort <- simulateMetabolomics(
+    nFeatures = 100L,
+    nSamplesPerGroup = 10L,
+    nBatches = 2L,
+    qcEvery = 3L,
+    qcBrackets = TRUE,
+    driftStrength = 0.45,
+    batchShiftSD = 0.55,
+    seed = 42L
+)
+table(cohort$sampleType, cohort$batch)
+cohort <- checkData(cohort, group = "group", verbose = FALSE)
+cohortRawQC <- qcMetrics(cohort, verbose = FALSE)
+results(cohort, "dataCheck")$design[c("cramersV", "isFullRank", "confounded")]
+```
+
+## Step by step
+
+### 1. Benchmark and apply intra-batch drift correction (`assessDrift()` -> `correctDrift()`)
+
+In-sample training QC RSD rewards exact interpolation (0% RSD). `assessDrift()`
+therefore holds out interior QCs one at a time while keeping the boundary QCs of
+each batch in `fitOn`, and applies the paired-bootstrap 10% margin and parsimony
+rule. Without `candidates`, it compares every registered drift method except
+`"tGAM"`, whose repeated fitting takes most of the run time; name `"tGAM"` in
+`candidates` to include it, for example when single pooled QCs lie far from the
+trend:
+
+```{r assess-and-correct-drift, fig.alt = c("Paired-bootstrap difference plot from assessDrift comparing none, linear, and loess on held-out pooled-QC RSD against the 10% margin.", "Median sample signal intensity across injection run order, colored by sample type, one panel per batch.")}
+listMethods("drift", x = cohort)[, c("id", "scale", "complexity", "grade", "available")]
+
+cohort <- assessDrift(
+    cohort,
+    candidates = c("none", "linear", "loess"),
+    seed = 42L,
+    verbose = FALSE
+)
+driftTbl <- results(cohort, "assessDrift")$table
+driftTbl[, c(
+    "candidate", "heldOutMedianRSD", "trainingQCRSD", "inTopGroup"
+)]
+suggested(cohort, "assessDrift")
+results(cohort, "assessDrift")$summary
+plotAssessmentDifferences(cohort, "assessDrift")
+
+driftMethod <- suggested(cohort, "assessDrift")
+if (is.na(driftMethod)) driftMethod <- "loess"
+cohort <- correctDrift(cohort, method = driftMethod)
+cohort <- qcMetrics(cohort, from = "driftCorrected", verbose = FALSE)
+plotRunOrder(cohort)
+```
+
+All three candidates land in the top group and both halves of the 10,000
+resamples agree on `"none"`, so the parsimony rule suggests `"none"`. Notice
+two diagnostics in `results(cohort, "assessDrift")$summary` that
+keep this result from hiding real drift:
+
+1. On held-out median RSD, `"linear"` scored lowest
+   (`r sprintf("%.1f%%", driftTbl$heldOutMedianRSD[driftTbl$candidate == "linear"])`
+   against `r sprintf("%.1f%%", driftTbl$heldOutMedianRSD[driftTbl$candidate == "none"])`
+   for `"none"`), while with only five pooled QCs per batch the paired
+   bootstrap difference interval reaches below the 10% margin.
+2. Even though the *median* held-out QC RSD stayed flat, the summary flags that
+   `"linear"` improved held-out QC RSD by more than 10% in a large share of
+   features (with lower held-out RMS RSD than `"none"`) and directs you to
+   `plotRunOrder()` to inspect drift affecting a subset of features.
+
+When `suggested()` returns `NA`, the workflow above applies `"loess"` as a
+stated default (not tested on those data) rather than falling back to `"none"`.
+Here `suggested()` returns `"none"` alongside a subset-drift note, so the
+fallback does not trigger; still read `results(cohort, "assessDrift")$summary`
+and inspect `plotRunOrder(cohort)` whenever few pooled QCs are available.
+LOESS shows why training QC RSD misleads: it fits its training QCs best
+(`r sprintf("%.1f%%", driftTbl$trainingQCRSD[driftTbl$candidate == "loess"])`)
+yet scores worse on the held-out ones
+(`r sprintf("%.1f%%", driftTbl$heldOutMedianRSD[driftTbl$candidate == "loess"])`)
+than `"none"`.
+
+If you deliberately choose a smoothing spline such as `"qcRSC"` after inspecting
+the run-order diagnostics (for example when a batch shows clear non-linear drift
+and has at least four pooled QCs per batch, which `"qcRSC"` requires), call it
+directly:
+
+```{r deliberate-qcrsc, eval = requireNamespace("pmp", quietly = TRUE)}
+cohortQcRsc <- correctDrift(
+    cohort, method = "qcRSC", from = "raw", name = "driftQcRSC"
+)
+```
+
+When `pmp` is installed, the two `QC-RSC` warnings emitted by that call (one per
+ion mode: 10 positive and 8 negative
+feature-batches) occur because simulated missingness leaves fewer than
+`minQC = 4` observed pooled QCs in those batches (each batch starts with 5
+pooled QCs); those feature-batches are copied unchanged rather than filled with
+`NA`. Filter rarely detected features before drift correction when you want to
+exclude them up front.
+
+`plotAssessmentRLE()` draws the same comparison sample by sample: the relative
+log expression (RLE) of each injection under every candidate. Print it to see
+the figure; here we look at its first rows:
+
+```{r drift-rle}
+pRLE <- plotAssessmentRLE(cohort, "assessDrift")
+head(plotData(pRLE)[, c("method", "sampleId", "sampleType", "rleMedian")])
+```
+
+### 2. Inter-batch numbers and batch correction (`assessBatch()` -> `correctBatch()`)
+
+On log-transformed data, `assessBatch()` evaluates `none`, `batchRatio`, and
+`limmaBatch` via leave-one-QC-out (adjusting held-out QCs out-of-sample even for
+all-sample methods) and reports P99-winsorized RMS held-out QC RSD (%) and
+median held-out QC RSD (%),
+batch $R^2$, and the batch $\times$ group design check. The batch check shows
+these numbers only and names no method (`suggested()` returns `NA`), because
+pooled QCs cannot show whether a correction also removes biological
+differences; below we apply `correctBatch(method = "batchRatio")` as this
+tutorial's default:
+
+```{r assess-and-correct-batch, fig.alt = "Held-out pooled-QC RSD comparison from assessBatch across none, batchRatio, and limmaBatch."}
+cohortLog <- transformValues(
+    cohort, method = "log", from = "driftCorrected", verbose = FALSE
+)
+cohortLog <- assessBatch(
+    cohortLog,
+    candidates = c("none", "batchRatio", "limmaBatch"),
+    group = "group",
+    seed = 42L,
+    verbose = FALSE
+)
+results(cohortLog, "assessBatch")$table[, c(
+    "candidate", "heldOutRmsRSD", "heldOutMedianRSD", "batchR2"
+)]
+plotAssessmentRSD(cohortLog, "assessBatch")
+
+cohort <- correctBatch(
+    cohort, method = "batchRatio", from = "driftCorrected"
+)
+cohortAfter <- qcMetrics(cohort, from = "batchCorrected", verbose = FALSE)
+c(
+    medianQCRSDRaw = median(
+        SummarizedExperiment::rowData(cohortRawQC)$qcRSD, na.rm = TRUE
+    ),
+    medianQCRSDAfterInSample = median(
+        SummarizedExperiment::rowData(cohortAfter)$qcRSD, na.rm = TRUE
+    )
+)
+```
+
+Note that `medianQCRSDAfterInSample` is evaluated on the same pooled QCs that
+fitted the batch ratios; use the held-out numbers from `assessBatch()` above
+when reporting out-of-sample QC improvement. The `batchRatio` warning on
+`"M0055 (B1)"` occurs because simulated missingness left zero observed pooled
+QCs for that feature in batch `B1`; `batchRatio` copies that feature-batch
+unchanged and records it in `provenance(cohort)` under
+`unsupportedFeatureBatches`.
+
+### 3. Studies without pooled QCs
+
+When pooled QCs were not acquired, MastroLab does not substitute study samples
+silently. Instead, `assessDrift()` withholds ranking (`ranked = FALSE`,
+`suggested() = NA`) and attaches a descriptive per-batch summary of run-order
+association in study samples (`$diagnostics$studyDrift`). That summary requires
+at least 8 active study samples per batch and gives no drift verdict. Every
+curve drift method refuses (`mastro_error_assumption`) when the fitting samples
+include study samples spanning two or more biological groups, because a curve
+removes biological group differences that follow the run order. The curve
+methods are:
+
+- `"tGAM"`, `"loess"`, `"qcRSC"`, `"notameSpline"`
+- `"clusterDrift"`, `"qcRFSC"`, `"tiger"`
+
+Without pooled QCs, either skip drift correction (`method = "none"`) or use the
+batch-wise straight-line model (`method = "linear"`, `fitOn = "study"`). When
+the fitting samples include study samples of two or more groups, `"linear"`
+refuses a severely confounded run order. From the run order, it computes the
+expected share of a constant group difference removed by the linear fit, warns
+when expected loss exceeds 10%, and records the figure in `verbose = TRUE`
+output and `methodsText()`:
+
+```{r no-qc-workflow}
+noQC <- exampleData(includeQCs = FALSE)
+noQC <- checkData(noQC, group = "group", verbose = FALSE)
+results(noQC, "dataCheck")$runOrder
+results(noQC, "dataCheck")$studyDrift$batchSummary
+
+noQC <- assessDrift(
+    noQC, candidates = c("none", "linear", "loess", "tGAM"), verbose = FALSE
+)
+results(noQC, "assessDrift")$ranked
+
+noQC <- correctDrift(noQC, method = "linear", fitOn = "study", verbose = FALSE)
+noQC <- correctBatch(noQC, method = "batchRatio", fitOn = "study", verbose = FALSE)
+layers(noQC)
+```
+
+Notice the warning from `correctDrift(..., method = "linear", fitOn = "study")`
+above: even though the overall run-order balance test passes (`adj. p = 0.202`),
+batch B1's within-batch rank correlation (`R^2 = 0.38`) means fitting a linear
+trend on study samples is expected to remove about 25.3% of a constant group
+difference (above the 10% warning threshold). Similarly, `correctBatch(..., method = "batchRatio",
+fitOn = "study")` on imbalanced batches (5/3 and 3/5 control/treated samples
+across batches) removes roughly 6% of a constant group difference. For
+univariate testing across batches, prefer `covariates = "batch"` inside
+`testContrast()`.
+
+## What to look for
+
+- A large gap between `trainingQCRSD` and `heldOutMedianRSD` warns that a
+  flexible smoother is overfitting the QCs.
+- When `checkData()` flags batch $\times$ group imbalance, prefer QC-anchored
+  `"batchRatio"` over all-sample `"limmaBatch"` or `"combat"`.
+
+## Common pitfalls
+
+- Do not impute before drift or batch regression: substituting zeros or kNN/RF
+  estimates into missing entries that are associated with batch propagates
+  batch artifacts (Wehrens et al., 2016; Hui et al., 2025).
+- Do not protect `group` in `ComBat` or `limmaBatch` before hypothesis tests:
+  retaining group differences shrinks residual variance and inflates false
+  positives (Nygaard et al., 2016).
+
+## What to report
+
+Following Kirwan et al. (2022), state the QC injection frequency per batch, the
+held-out QC RSD and 95% difference intervals from `assessDrift()`, and the
+unranked held-out QC RSD and batch $R^2$ diagnostics from `assessBatch()`. Also
+report the exact method parameters (`span`, `spar`, `k`), and distinguish
+held-out QC RSD from any in-sample pre- vs post-correction median QC RSD.
+
+## Functions used
+
+- `simulateMetabolomics()`, `exampleData()`, `checkData()`, `qcMetrics()`
+- `plotRunOrder()`, `plotData()`, `results()`, `listMethods()`, `layers()`
+- `assessDrift()`, `assessBatch()`, `suggested()`
+- `plotAssessmentDifferences()`, `plotAssessmentRLE()`, `plotAssessmentRSD()`
+- `correctDrift()`, `correctBatch()`, `transformValues()`
+
+## References
+
+- Broadhurst D, Goodacre R, Reinke SN, Kuligowski J, Wilson ID, Lewis MR,
+  Dunn WB (2018) Guidelines and considerations for the use of system
+  suitability and quality control samples in mass spectrometry assays applied
+  in untargeted clinical metabolomic studies. *Metabolomics* 14(6):72.
+  `doi:10.1007/s11306-018-1367-3`
+- Hui HWH, Chan WX, Goh WWB (2025) Assessing the impact of batch effect
+  associated missing values on downstream analysis in high-throughput
+  biomedical data. *Brief Bioinform* 26(2):bbaf168.
+  `doi:10.1093/bib/bbaf168`
+- Kirwan JA, Gika H, Beger RD, Bearden D, Dunn WB, Goodacre R, Theodoridis G,
+  Witting M, Yu LR, Wilson ID, mQACC (2022) Quality assurance and quality
+  control reporting in untargeted metabolic phenotyping: mQACC recommendations
+  for analytical quality management. *Metabolomics* 18(9):70.
+  `doi:10.1007/s11306-022-01926-3`
+- Nygaard V, Rødland EA, Hovig E (2016) Methods that remove batch effects while
+  retaining group differences may lead to exaggerated confidence in downstream
+  analyses. *Biostatistics* 17(1):29–39. `doi:10.1093/biostatistics/kxv027`
+- Wehrens R, Hageman JA, van Eeuwijk F, Kooke R, Flood PJ, Wijnker E,
+  Keurentjes JJB, Lommen A, van Eekelen HDLM, Hall RD, Mumm R, de Vos RCH
+  (2016) Improved batch correction in untargeted MS-based metabolomics.
+  *Metabolomics* 12(5):88. `doi:10.1007/s11306-016-1015-8`
+
+## Session info
+
+```{r session-info}
+sessionInfo()
+```

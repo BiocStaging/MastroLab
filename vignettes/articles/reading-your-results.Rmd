@@ -1,0 +1,196 @@
+---
+title: "Reading your results table"
+output: BiocStyle::html_document
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+    collapse = TRUE,
+    comment = "#>"
+)
+```
+
+## What you will have at the end
+
+You will know what each column of a `testContrast()` table means and which
+ones to report, and you will have the features that pass the cut-off in a CSV
+file to open in Excel.
+
+## 1. A short analysis
+
+`exampleData()` holds study samples in two groups, `"control"` and
+`"treated"`, with pooled QCs, blanks, and dilution QCs. The steps below are a
+shortened version of the analysis in
+[Getting started](getting-started.html). Drift assessment and correction run
+first. Next come quality-control filtering on the drift-corrected
+values, PQN normalization against the pooled QCs, a log transformation, and the
+test.
+These processing choices are examples; to choose them for your data with
+evidence, see [Choosing processing methods
+with evidence](choosing-methods-with-evidence.html). The cut-off for the
+adjusted p-values is an example too (the default of `testContrast()` is
+`r formals(MastroLab::testContrast)$alpha`); it is kept in `alpha` so that it
+can be used again below:
+
+```{r analysis}
+suppressPackageStartupMessages(library(MastroLab))
+
+x <- exampleData()
+x <- assessDrift(
+    x, candidates = c("none", "linear", "loess"),
+    seed = 42L, verbose = FALSE
+)
+driftMethod <- suggested(x, "assessDrift")
+if (is.na(driftMethod)) driftMethod <- "loess"
+x <- correctDrift(x, method = driftMethod, verbose = FALSE)
+x <- qcMetrics(x, from = "driftCorrected", verbose = FALSE)
+x <- filterFeatures(x, verbose = FALSE)
+x <- normalizeSamples(
+    x, method = "pqn", reference = "pooledQC", verbose = FALSE
+)
+x <- transformValues(x, method = "log", verbose = FALSE)
+
+alpha <- 0.05
+x <- testContrast(
+    x, group = "group", contrast = c("treated", "control"), alpha = alpha
+)
+```
+
+On `exampleData()`, `assessDrift()` suggests `"none"` (if it returns `NA` on
+another study, this tutorial applies `"loess"` as a stated default, not tested
+on those data; see
+[Drift and batch correction](drift-and-batch-correction.html)), and all
+non-blank samples stay inside PQN's sampling-aware symmetry-factor band (at
+least `0.80`–`1.25`; see `?normalizeSamples`).
+[Two groups, no pooled QCs](two-groups-without-qcs.html) shows how to read
+any symmetry warnings from the object's record.
+
+## 2. Get the table
+
+`results(x)` lists what is stored in the object. Its `sameSet` column turns
+`FALSE` if the samples a result was computed on change, and for a whole-dataset
+result such as `qcMetrics`, also if its features change. A contrast is stored
+under the name `"<numerator>_vs_<denominator>"`. `results(x, name)`
+returns its table, one row per feature:
+
+```{r table}
+results(x)
+res <- results(x, "treated_vs_control")
+head(res, 8)
+```
+
+## 3. What each column means
+
+| Column | What it is | Report it? |
+|---|---|---|
+| `numerator`, `denominator` | The two groups, as you declared them. Every signed number in the row is numerator minus denominator. | Name the comparison ("treated vs control"). |
+| `log2FC` | The effect: the difference between the group means on the log2 scale (treated − control). 1 is two-fold higher in the numerator group, −1 half. | Yes. |
+| `ciLow`, `ciHigh` | The confidence interval of the effect. | Yes, with the effect. |
+| `ciLevel` | The confidence level the interval actually reaches (`r unique(stats::na.omit(res$ciLevel))` here). | Yes, if it is not 0.95. |
+| `statistic` | The test statistic (for `limma`, the moderated t), with the sign of the effect. | Usually not. |
+| `pValue` | The feature's p-value, before any correction for testing many features. | In a supplementary table. |
+| `adjPValue` | The p-value adjusted for testing many features (Benjamini–Hochberg by default). This is the one to compare with the cut-off, `alpha`. | Yes. |
+| `nNumerator`, `nDenominator` | How many samples of each group have a value for this feature and entered its test. | Yes. |
+| `nAboveLOQ` | How many compared cells were recorded above the upper limit of quantification (`"aboveLOQ"` in `valueStatus(x)`) and omitted from the group comparison. | Yes, when nonzero. |
+| `status` | Whether the feature was tested (`"ok"`) or why not. | No, but say how many features were tested. |
+
+```{r shown-rows, include = FALSE}
+## Rows quoted in the notes below, taken from the rows printed above.
+shown <- head(res, 8)
+nTreated <- sum(x$sampleType == "study" & x$group == "treated")
+fewer <- shown[shown$status == "ok" & shown$nNumerator < nTreated, ]
+excludedShown <- rownames(shown)[shown$status == "excluded"]
+```
+
+A few notes on the columns:
+
+- The name of the effect column follows the scale of the layer tested: it is
+  `log2FC` only for a base-2 log layer. Another layer gives another name (for
+  example `logDiff` for a log of unknown base, or `hlShift` with
+  `method = "wilcoxon"`), so the column says what it measures.
+- The group sizes can differ between features: in the rows above,
+  `r paste(rownames(fewer), "has", fewer$nNumerator, collapse = " and ")`
+  treated samples with a value, out of `r nTreated`.
+- `status` is `"excluded"` for a feature the filter excluded
+  (`r paste(excludedShown, collapse = ", ")` above):
+  it is not tested and its numbers are `NA`. A feature present in one group and
+  absent in the other can be excluded by overall detection rules and belongs to
+  `testDetection()` rather than a fold-change contrast. Other values mark a
+  feature that could not be tested or given an interval: `"insufficientN"`,
+  `"zeroVariance"` (constant across both groups, or zero paired differences),
+  `"notEstimable"` (contrast confounded with covariates by missingness), and
+  `"ciNotEstimable"` (p-value computed, but no confidence interval could be
+  estimated).
+
+The settings behind the table are stored with it, and the counts of `status`
+say how many features were tested:
+
+```{r settings}
+settings <- S4Vectors::metadata(res)
+str(settings[c(
+    "method", "layer", "effectColumn", "confLevel", "adjustMethod",
+    "adjustScope", "alpha"
+)])
+table(res$status)
+```
+
+`methodsText(x)` writes these settings as a sentence for your Methods
+section.
+
+## 4. Keep the features that pass and save them for Excel
+
+`which()` keeps the rows whose adjusted p-value is below the cut-off and
+leaves out the features without one (the excluded ones, `NA`). The table is
+sorted by p-value, given the feature's m/z and retention time, and written
+with `write.csv()`:
+
+```{r save}
+keep <- which(res$adjPValue < alpha)
+significant <- as.data.frame(res[keep, ])
+significant <- significant[order(significant$pValue), ]
+nrow(significant)
+
+featureInfo <- SummarizedExperiment::rowData(x)[rownames(significant), ]
+outTable <- data.frame(
+    featureId = rownames(significant),
+    mz = featureInfo$mz,
+    rt = featureInfo$rt,
+    significant
+)
+outFile <- file.path(tempdir(), "treated-vs-control.csv")
+write.csv(outTable, outFile, row.names = FALSE)
+head(read.csv(outFile)[, c("featureId", "mz", "log2FC", "adjPValue")])
+```
+
+With your own data, write the file into your project folder instead of
+`tempdir()`. If your Excel uses a comma as the decimal mark, `write.csv2()`
+writes the semicolon-separated form it expects.
+
+## 5. A look at all the p-values
+
+`plotPValues()` draws the raw p-values of all tested features against the
+count expected in each bin if no feature differed (the dashed line):
+
+```{r p-values, fig.width = 6.5, fig.height = 4, fig.alt = "Histogram of raw p-values from testContrast against the dashed uniform-null reference line, showing enrichment of small p-values."}
+plotPValues(x)
+```
+
+Here the first bar, p-values below 0.05, rises far above the dashed line: many
+more features have small p-values than if no feature differed. The other bars
+scatter around the line, as they would for features without a difference.
+
+## Where next
+
+- The whole analysis, with robustness across processing pipelines:
+  [Getting started](getting-started.html).
+- A full comparison of two groups ending with a volcano plot and a Methods
+  paragraph: [Two groups, no pooled QCs](two-groups-without-qcs.html).
+- Covariates, paired samples, other tests and when to use them:
+  [Statistics that hold up](statistics-that-hold-up.html).
+- A report of all stored results in one HTML file: `reportResults()`.
+
+## Session info
+
+```{r session-info}
+sessionInfo()
+```

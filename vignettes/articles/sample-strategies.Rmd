@@ -1,0 +1,317 @@
+---
+title: "Choosing the right strategy for your samples and study design"
+output: BiocStyle::html_document
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+    collapse = TRUE,
+    comment = "#>"
+)
+```
+
+*Part 2 of the three-part Learn metabolomics guide. New to the terminology?
+Start with [Part 1: Introduction to metabolomics](intro-to-metabolomics.html).
+Continue to [Part 3: How metabolomics analysis works, step by step](analysis-roadmap.html)
+for the full step-by-step method catalog.*
+
+## What you will learn
+
+Urine behaves differently from plasma, a targeted lipid panel differs from an
+untargeted HILIC run, and a 6-sample cell-culture dish has different traps from
+a 400-patient multi-batch clinical cohort. This guide helps you pick a strategy
+for:
+
+1. Your biological sample type (plasma/serum, urine, tissue, cultured cells,
+   lipidomics/targeted panels, NMR, and public QC-free datasets).
+2. Your study design (dual ion modes, multiple batches, paired samples, small
+   vs. large sample size, and studies without pooled QCs or a control group).
+3. Your analytical goal (univariate biomarker discovery vs. multivariate
+   exploration or classification).
+
+## 1. Strategy by biological sample type
+
+The table below summarizes the best starting strategy for the seven commonest
+sample contexts, together with the single biggest trap to watch out for in each.
+
+| Sample type | Typical dilution swing | First-choice normalization | Drift / batch priority | Transformation & scaling | Watch out for |
+|---|---|---|---|---|---|
+| **Blood (plasma / serum)** | Small (~10–25%, homeostatically buffered) | `"pqn"` (default); compare `"mdfc"` in `assessRobustness()` if strongly asymmetric; `"bmis"` / `"nomis"` if multi-IS spiked | High on long LC-MS queues (`assessDrift()`, `covariates = "batch"`) | `"log"` or `"glog"`; `"pareto"` / `"auto"` for PCA/PLS-DA | Wide biological spread across patients (favors `"pqn"` over `"mdfc"`); hemolysis or mixed anticoagulants (EDTA vs. heparin) |
+| **Urine** | Extreme (5–20× hydration variation) | `"measuredFactor"` (`osmolality` or `specificGravity`), or `"pqn"` / `"mdfc"` if unmeasured | Moderate–high (`assessDrift()`, `covariates = "batch"`) | `"log"` or `"glog"`; `"pareto"` for PCA/OPLS-DA | Avoid `creatinine` when diet, renal function, sex, or muscle mass differs; very dilute samples can trigger median-intensity outlier flags |
+| **Tissue biopsies** (liver, brain, tumor, plant) | Moderate–large (wet/dry mass, water content, homogenization yield) | Pre-acquisition weight normalization + `"measuredFactor"` (`sampleWeight`, `proteinContent`, or `dnaContent`), or `"pqn"` / `"mdfc"` | Moderate–high (`assessDrift()`, `covariates = "batch"`) | `"log"` or `"glog"` | Recording whether weight normalization was already done before acquisition (`alreadyApplied = TRUE`) prevents normalizing twice |
+| **Cultured cells & organoids** | Moderate–large (cell count, harvest efficiency) | `"measuredFactor"` (`cellCount`, `dnaContent`, `proteinContent`), or `"pqn"` / `"mdfc"` | Often single-batch; check run-order drift if queue > 30 injections | `"log"` or `"glog"` | Strong pharmacological or genetic perturbations can push >30% of features in one direction; inspect PQN's symmetry-factor diagnostic (`plotSymmetry()`) and compare `"pqn"` against `"mdfc"` or `"measuredFactor"` |
+| **Lipidomics & targeted panels** | Varies; ionization depends strongly on lipid headgroup class | `"lipidClassIS"` (class-matched IS per ion mode), `"bmis"`, or `"nomis"` | High for long LC-MS lipid runs | `"log"` (preserves fold changes) | Every lipid class and ion mode needs matching internal standards in `altExp(x, "internal_standards")` |
+| **NMR spectral bins / integrals** | Moderate (biofluid dependent); quantitative, near-closed spectra | `"pqn"` (built for NMR; Dieterle et al., 2006) or `"clr"` for compositional views | Low drift; check batch alignment | `"glog"` or `"cubeRoot"` if negative baseline values exist; `"pareto"` for PCA/OPLS-DA | Negative baseline values break plain `log()`; spectral water suppression regions must be excluded upstream |
+| **Public / retrospective cohorts (no QCs or controls)** | Depends on matrix | `"pqn"` or `"mdfc"` with default `reference = "all"` (no QCs or control group required; blanks excluded automatically) | `covariates = "batch"` in `testContrast()`, or `"linear"` with `fitOn = "study"` if randomized | `"log"` or `"glog"` | Cannot rank drift on held-out QCs (and no QC-based transformation diagnostics); rely on `assessRobustness()` to verify findings across alternative pipelines |
+
+### Practical notes on each matrix
+
+#### Blood (plasma and serum)
+
+Plasma and serum concentrations are tightly regulated by homeostasis, so
+overall dilution differences are usually modest, while inter-individual
+biological variance (age, BMI, diet, medication, disease heterogeneity) is wide.
+
+- Start with `normalizeSamples(x, method = "pqn")` (performed strongly in four
+  independent comparisons: Vu et al., 2018; Brix et al., 2024; Roquencourt
+  et al., 2024; Tseng et al., 2025).
+- Inspect MastroLab's sampling-aware symmetry-factor warning (Low et al.,
+  2024), but do not switch methods on that warning alone. If an extreme
+  perturbation (such as septic shock or high-dose drug exposure) drives strongly
+  unbalanced up- or down-regulation, inspect `plotSymmetry()` and
+  `plotDisagreement()` and compare `"pqn"` with `"mdfc"` in
+  `assessRobustness()`.
+- Keep batch as a covariate (`covariates = "batch"`) in `testContrast()`, and
+  include clinical confounders (age, sex, BMI) in `covariates` whenever
+  recorded.
+
+#### Urine
+
+Urine dilution varies substantially with water intake, often 10-fold or more
+between morning and afternoon collections.
+
+- Measure osmolality or specific gravity before analysis and store it in
+  `colData(x)$osmolality` (or `specificGravity`). Apply
+  `normalizeSamples(x, method = "measuredFactor")`, or pass
+  `measuredFactor = "osmolality"` to `assessNormalization()`. That ranks
+  `"pqn"`, `"mdfc"`, and `"median"` against physical dilution.
+- MastroLab warns on creatinine because creatinine excretion depends on muscle
+  mass, sex, age, diet, and kidney function, which can distort exposure and
+  biomarker comparisons (Warrack et al., 2009; Chetwynd et al., 2016; Rosen
+  Vollmar et al., 2019).
+- If no dilution factor was measured, `"pqn"` (with its symmetry check) or
+  `"mdfc"` recovers dilution more reliably than total-sum normalization
+  (`"totalSum"`). Total-sum normalization breaks whenever a single abundant
+  urinary metabolite, such as hippurate, urea, or a drug conjugate, surges.
+
+#### Tissue biopsies and cultured cells
+
+For solid tissues and cell cultures, the main non-biological variation is how
+much biological material entered the extraction tube.
+
+- Whenever possible, normalize extraction solvent volume to tissue mass or cell
+  count *before* acquisition. If you still record residual weight, protein, or
+  DNA content in `colData(x)`, pass `method = "measuredFactor"`. MastroLab
+  supports multiplying two measured factors such as `sampleWeight` and
+  `proteinContent`, and tracks `alreadyApplied = TRUE` so a factor applied at
+  the bench is not divided out a second time.
+- In cell-culture knockout or drug-dose experiments, metabolic shifts can be
+  strong and asymmetric (many pathways depleted at once). Inspect PQN's
+  symmetry factor (`plotSymmetry()`) and cross-method disagreement
+  (`plotDisagreement()`): do not switch on a single warning alone, but when
+  asymmetric regulation is confirmed, compare `"pqn"` against `"mdfc"` in
+  `assessRobustness()` (provided the mode of log2 quotients is still formed by
+  unchanged features) or anchor to a measured cell or DNA count.
+
+#### Lipidomics and targeted panels
+
+Lipids span neutral triacylglycerols to charged phospholipids that ionize
+differently in ESI+ and ESI−. A single global sample factor cannot correct
+headgroup-specific ionization suppression.
+
+- Spike class-matched isotope-labeled internal standards into every sample,
+  record `rowData(x)$ionMode` and `rowData(x)$lipidClass`, and store the
+  standards in `altExp(x, "internal_standards")`.
+- Choose an IS-based method: `method = "lipidClassIS"` matches each lipid to
+  standards of its own class and ion mode, `"bmis"` picks the standard that
+  minimizes pooled-QC variance for each analyte, and `"nomis"` fits a
+  multi-standard log-linear regression.
+
+#### Studies without pooled QCs or without a control group
+
+PQN does not require pooled QCs or a healthy control group to build its
+reference spectrum.
+
+- Both `"pqn"` and `"mdfc"` default to `reference = "all"`, which computes the
+  per-feature median across all active non-blank samples. `processBlank` and
+  `solventBlank` injections are excluded from that reference.
+- Neither method uses group labels by default (`usesLabels = FALSE`), so both
+  work on single-cohort longitudinal studies, dose-response series,
+  unsupervised clustering studies, or public repository downloads with no QCs
+  and no designated "control" group.
+- If you *do* have pooled QCs and want a purely technical reference spectrum,
+  pass `reference = "pooledQC"`. Naming a biological group level in `reference`
+  is allowed, but MastroLab warns and marks the layer as label-aware because
+  choosing one group as the reference introduces label dependence.
+
+## 2. Strategy by experimental design
+
+### Positive and negative ion modes (`combineIonModes()`)
+
+Most untargeted LC-MS labs acquire every sample in both positive (`ESI+`) and
+negative (`ESI-`) modes. How you combine them depends on how they were run:
+
+- Polarity-switching (one injection per sample): both modes share the same
+  `injectionOrder`, `batch`, and `sampleType`. Combine the two raw imports
+  immediately with `combineIonModes(pos, neg)`. Most sample-level methods
+  compute their factors separately per ion mode (`perIonMode = TRUE`): all
+  drift and batch corrections, every normalization except `"measuredFactor"`
+  and `"eigenMS"`, and the `"log"`, `"glog"`, `"vsn"`, `"clr"`, and `"alr"`
+  transformations; for these, ionization differences do not bleed across modes.
+- Separate positive and negative queues (two injections per sample): each mode
+  has its own injection order, drift trajectory, and batch schedule. Run drift
+  assessment and correction first, then QC filtering, batch correction,
+  normalization, and transformation on `pos` and `neg` independently. Combine
+  the finished layers with
+  `combineIonModes(posDone, negDone, layer = "transformed")` before joint
+  univariate testing (one shared FDR adjustment across all analytes) or joint
+  PCA or PLS-DA.
+
+See [Import and quality control](import-and-qc.html) for runnable examples of
+both routes.
+
+### Single batch vs. multiple batches
+
+- For univariate group comparisons (`testContrast()`, `testANOVA()`), prefer
+  including batch as a covariate inside the linear model
+  (`covariates = "batch"`) rather than pre-correcting the matrix with ComBat or
+  `limmaBatch`. Adjusting inside the model accounts for the degrees of freedom
+  spent on batch, whereas pre-correcting the matrix hides them and gives
+  over-optimistic p-values (Nygaard et al., 2016).
+- For multivariate plots and models (`fitPCA()`, `fitPLSDA()`, heatmaps), PCA
+  does not accept a model formula. Inspect held-out QC numbers with
+  `assessBatch()`, which shows numbers only and names no method, then apply
+  `correctBatch()`. The tutorials use `method = "batchRatio"`; see
+  [Drift and batch correction](drift-and-batch-correction.html).
+- Check confounding first: if batches are unbalanced across biological groups
+  (for example, most cases in Batch 1 and most controls in Batch 2), matrix
+  batch correction can erase true biology. `checkData(x, group = "group")`
+  computes Cramér's *V* and design rank before you correct anything.
+
+### Paired, longitudinal, and covariate designs
+
+When the same individuals are sampled before and after treatment (or across
+multiple timepoints), treat subject ID as a blocking factor (`block = "subject"`
+or `covariates = "subject"` in `testContrast()`). Ignoring pairing throws away
+statistical power by mixing large between-person variance into the error term.
+Note that for nested designs (subjects nested within groups) with fewer than 5
+between-subject residual degrees of freedom, the blocked `limma` test is
+anti-conservative and `testContrast()` warns accordingly.
+
+### Univariate biomarker discovery vs. multivariate modeling
+
+A common mistake is applying the same final matrix to both *t*-tests and PCA.
+In MastroLab, those two goals diverge at the final two steps:
+
+| Final step | Univariate tests (`testContrast()`, `testANOVA()`) | Multivariate models (`fitPCA()`, `fitPLSDA()`, `fitOPLSDA()`) |
+|---|---|---|
+| **Missing values (`imputeMissing()`)** | Prefer `"none"`: `limma` and Welch tests use the observed values. Under a detection limit the fold change of a true difference shrinks toward zero; test features absent in one group with `testDetection()` | Must impute: standard PCA/PLS-DA require a complete matrix; use `diagnoseMissingness()` and `assessImputation()` (or compare left-censored and `"hybrid"` imputers in `assessRobustness()`) |
+| **Feature scaling (`scaleFeatures()`)** | Prefer `"none"`: scaling destroys biological `log2` fold-change units (`testContrast()` skips `"scaled"` layers when `from = NULL`; see [Statistics that hold up](statistics-that-hold-up.html)) | Required: `"pareto"` (divides by $\sqrt{\text{SD}}$; balances high- and low-variance peaks without amplifying pure noise) or `"auto"` (z-score; gives every feature equal weight) |
+| **Validation** | Benjamini–Hochberg FDR (`adjPValue < 0.05`) + cross-pipeline stability (`assessRobustness()`) | Repeated stratified *k*-fold cross-validation (`Q2`, `AUROC`, balanced error rate) + whole-procedure permutation testing (`fitPLSDA()` / `fitOPLSDA()`) |
+
+## 3. Study-design diagnostics with `checkData()`
+
+Whenever you start a new project, call `checkData()` and `plotReadiness()`
+before running any processing verb. Here we compare three designs side by side:
+
+1. Design A (full LC-MS): two batches, pooled QCs, blanks, dilution series,
+   internal standards in both ion modes, and measured `osmolality`.
+2. Design B (QC-free public cohort): study samples and group labels only, with
+   no QCs, no blanks, and no internal standards.
+3. Design C (confounded two-batch study): all controls in Batch 1 and all
+   treated samples in Batch 2.
+
+```{r compare-designs, fig.width = 9.2, fig.height = 4.2, fig.alt = "Side-by-side plotReadiness charts comparing method availability across a full multi-batch LC-MS design with QCs and internal standards versus a QC-free, standard-free study design."}
+suppressPackageStartupMessages({
+    library(MastroLab)
+    library(patchwork)
+})
+
+## Design A: full multi-batch LC-MS with QCs, blanks, IS, and osmolality
+fullStudy <- checkData(exampleData(), group = "group", verbose = FALSE)
+
+## Design B: QC-free, standard-free study
+qcFree <- checkData(
+    exampleData(includeQCs = FALSE, includeIS = FALSE),
+    group = "group", verbose = FALSE
+)
+
+## Design C: perfectly confounded batch x group (controls in B1, treated in B2)
+confounded <- exampleData(includeQCs = FALSE, includeIS = FALSE)
+SummarizedExperiment::colData(confounded)$batch <- ifelse(
+    SummarizedExperiment::colData(confounded)$group == "control", "B1", "B2"
+)
+confounded <- checkData(confounded, group = "group", verbose = FALSE)
+
+## Design-balance checks
+results(fullStudy, "dataCheck")$design$note
+results(confounded, "dataCheck")$design$note
+
+## Visual comparison of available methods
+plotReadiness(
+    fullStudy,
+    title = "Design A: Full LC-MS (QCs + IS + osmolality)"
+) +
+    plotReadiness(
+        qcFree,
+        title = "Design B: Study samples only (no QCs / IS)"
+    )
+```
+
+Two points stand out in that comparison:
+
+- Even in Design B (no QCs, no internal standards), more than half of
+  MastroLab's normalizations (including `"pqn"` and `"mdfc"`), transformations,
+  imputations, and all feature scalings remain available.
+- In Design C, `checkData()` flags the `batch × group` confounding immediately
+  (`"Batch and group are aliased (rank-deficient ~ batch + group)."`, Cramér's
+  *V* = `r sprintf("%.2f", results(confounded, "dataCheck")$design$cramersV)`),
+  preventing you from silently erasing biology with a batch correction.
+
+## Where to go next
+
+- Part 3 of this series:
+  [How metabolomics analysis works, step by step](analysis-roadmap.html), which
+  covers all 9 stages and maps every method MastroLab provides.
+- Worked recipes by design:
+  [Pipelines at a glance](pipelines-at-a-glance.html).
+- Datasets without pooled QCs:
+  [Two groups, no pooled QCs](two-groups-without-qcs.html).
+- Planning a study before acquisition:
+  [Preparing your data](preparing-your-data.html).
+
+## References
+
+- Brix F, Demetrowitsch T, Jensen-Kroll J, Zacharias HU, Szymczak S, Laudes M,
+  Schreiber S, Schwarz K (2024) Evaluating the effect of data merging and
+  postacquisition normalization on statistical analysis of untargeted
+  high-resolution mass spectrometry based urinary metabolomics data.
+  *Anal Chem* 96(1):33–40. `doi:10.1021/acs.analchem.3c01380`
+- Chetwynd AJ, Abdul-Sada A, Holt SG, Hill EM (2016) Use of a pre-analysis
+  osmolality normalisation method to correct for variable urine concentrations
+  and for improved metabolomic analyses. *J Chromatogr A* 1431:103–110.
+  `doi:10.1016/j.chroma.2015.12.056`
+- Dieterle F, Ross A, Schlotterbeck G, Senn H (2006) Probabilistic quotient
+  normalization as robust method to account for dilution of complex biological
+  mixtures. Application in 1H NMR metabonomics. *Anal Chem* 78(13):4281–4290.
+  `doi:10.1021/ac051632c`
+- Low B, Wang Y, Zhao T, Yu H, Huan T (2024) Closing the knowledge gap of
+  post-acquisition sample normalization in untargeted metabolomics.
+  *ACS Meas Sci Au* 4(6):702–711. `doi:10.1021/acsmeasuresciau.4c00047`
+- Nygaard V, Rødland EA, Hovig E (2016) Methods that remove batch effects while
+  retaining group differences may lead to exaggerated confidence in downstream
+  analyses. *Biostatistics* 17(1):29–39. `doi:10.1093/biostatistics/kxv027`
+- Roquencourt C, Lamy E, Bardin E, Devillier P, Grassin-Delyle S (2024) A
+  benchmark study of data normalisation methods for PTR-TOF-MS exhaled breath
+  metabolomics. *J Breath Res* 18(1):016006. `doi:10.1088/1752-7163/ad08ce`
+- Rosen Vollmar AK, Rattray NJW, Cai Y, Santos-Neto AJ, Deziel NC, Jukic AMZ,
+  Johnson CH (2019) Normalizing untargeted periconceptional urinary
+  metabolomics data: a comparison of approaches. *Metabolites* 9(10):198.
+  `doi:10.3390/metabo9100198`
+- Tseng CY, Salguero JA, Breidenbach JD, Solomon E, Sanders CK, Harvey T,
+  Thornhill MG, Palmisano SJ, Sasiene ZJ, Blackwell BR, McBride EM, Luchini KA,
+  LeBrun ES, Alvarez M, Mach PM, Rivera ES, Glaros TG (2025) Evaluation of
+  normalization strategies for mass spectrometry-based multi-omics datasets.
+  *Metabolomics* 21(4):98. `doi:10.1007/s11306-025-02297-1`
+- Vu T, Riekeberg E, Qiu Y, Powers R (2018) Comparing normalization methods and
+  the impact of noise. *Metabolomics* 14(8):108.
+  `doi:10.1007/s11306-018-1400-6`
+- Warrack BM, Hnatyshyn S, Ott KH, Reily MD, Sanders M, Zhang H, Drexler DM
+  (2009) Normalization strategies for metabonomic analysis of urine samples.
+  *J Chromatogr B* 877(5–6):547–552. `doi:10.1016/j.jchromb.2009.01.007`
+
+## Session info
+
+```{r session-info}
+sessionInfo()
+```

@@ -1,0 +1,168 @@
+The example files of readTable() in inst/extdata
+================================================
+
+Three files in inst/extdata serve the help page of readTable() and the
+article "From your spreadsheet to MastroLab". Each is invented: every name
+and every value in it is made up, and none of them holds a real
+measurement. Row and column numbers below are those of the sheet or file.
+
+A fourth file, template_two_sheets.xlsx, is the template workbook of the
+article "Which shape is my table?". Its metabolite names are real names;
+every other name and every value in it is invented, and it holds no real
+measurement.
+
+A fifth file, D1_detection_two_groups.csv, serves the help pages of
+testDetection() and plotDetection() and the article "Two groups, no pooled
+QCs". Every name and every value in it is invented.
+
+
+T1_nondetect_tokens.csv
+-----------------------
+
+Imitates: a table with one row per metabolite in which values that were not
+measured are written in many ways (codes for missing, not detected, below
+or above a limit), as such tables arrive from different laboratories and
+programs.
+
+Structure: a comma-separated ASCII text file of 10 lines, every field in
+double quotes, 9 columns.
+- Line 1: "Sample", then the sample IDs S01 to S06, QC01 and QC02.
+- Line 2: "Label", then the group of each sample: A, A, A, B, B, B, QC, QC.
+- Lines 3 to 10: one invented compound per line (Zorbamine, Quellic acid,
+  Vintrose, Peltonate, Drabidine, Mirocholine, Strelic acid, Fennaurine),
+  then 8 values.
+- Besides numbers, the value cells hold these texts: "< LOD", "No Peak",
+  "<LLOQ", "TAG", "NA", "BLQ", "N/A", ">ULOQ", "#N/A", "N/F", "ND", "---",
+  "n.d.", "<LOD", and one number written with a decimal comma ("12,5");
+  one cell holds -1, one cell is empty and one holds a zero. The test
+  fixture T1_nondetect_tokens_key.csv of the source repository lists the
+  place of each of these special cells.
+
+How it was made: written as plain text; it is identical to the test
+fixture tests/testthat/fixtures/T1_nondetect_tokens.csv of the source
+repository.
+
+
+M1_merged_headings.xlsx
+-----------------------
+
+Imitates: a results sheet assembled by hand, with two header rows and
+merged headings.
+
+Structure: one sheet, "Results", cells A1:J8.
+- Row 1: "Compound" (merged down over A1:A2), "Retention time [min]"
+  (merged over B1:D1), "Mass" over E, and the names Liver A, Kidney A,
+  Serum A, Urine A and Blank over F to J.
+- Row 2: the sub-headings "from", "to", "peak" (B to D), "[Da]" (E), and
+  the sample codes S_01 to S_04 (F to I); the blank column J has no code.
+- Rows 3 to 8: six invented compounds (Zorbamine, Quellic acid, Vintrose,
+  Peltonate, Drabidine, Mirocholine), their retention times and masses,
+  and the values of the four samples and the blank, with a few zeros.
+  No text in the value cells.
+
+How it was made: written with the R package openxlsx by
+inst/scripts/make-readTable-fixtures.R, setting the document properties
+(creator and last modified by "MastroLab") and removing the printer
+settings.
+
+
+L8_facility_like.xlsx
+---------------------
+
+Imitates: a results workbook assembled by hand by a service laboratory:
+an order form, a method sheet, a sample list, and a data sheet with several
+tables under one another.
+
+Structure: four sheets.
+- "Form": A1 "Order form", A2 "Invented example: every name and value in
+  this workbook is made up".
+- "Method": three lines of method text in A1:A3 (an invented internal
+  standard, Fictivudine).
+- "Sample_List": A1:D6, the columns No, Name, Type, Treatment; five
+  samples: Liver A, Kidney A, Serum A, Urine A and Blank.
+- "Data": cells B5:L55; rows 1 to 4 and column A are empty. Four tables,
+  each with a title row and two header rows (sample names over the value
+  columns, then the column headings with the sample codes Sample_15 to
+  Sample_19), and eight invented compounds:
+  1. Title in B5 ("Abs. Peak Area", merged over B5:E5); header rows 6 and
+     7 (B6:F6 merged and empty); columns Compound, RT from, RT to, RT,
+     Mass [Da], then four samples and the blank (G to K); body rows 8 to
+     15, with zeros.
+  2. Title in B18 (merged over B18:E18); header rows 19 and 20 (B19:G19
+     merged and empty); a first column Class (class labels spelled in
+     several ways), then as table 1, with the values in H to L; body rows
+     21 to 28. The 40 value cells H21:L28 hold formulas (such as =G12)
+     with no stored results, so they are empty for a reader that does not
+     compute formulas.
+  3. Title in B31 ("Norm. Peak Area (vs. Fictivudine)", merged over
+     B31:E31); header rows 32 and 33 (B32:G32 merged and empty); as table
+     2 without the blank (values in H to K); body rows 34 to 41.
+  4. Title in B44 ("Norm. Peak Area (vs. tot. Peak Area)", merged over
+     B44:E44); header rows 45 and 46 (B45:G45 merged and empty); as table
+     3; body rows 47 to 54, and a row "Total" in row 55 directly below.
+  No text in the value cells.
+
+How it was made: a pre-built invented workbook stored in
+tests/testthat/fixtures/readTable/ in which every compound name, sample
+label, and numeric value is invented. It was written programmatically
+rather than saved by a spreadsheet program, so its formula cells carry no
+cached result. inst/scripts/make-readTable-fixtures.R sets the texts of
+Form A2 and Method A1, sets the document properties (creator and last
+modified by "MastroLab"), removes any printer settings, and copies the
+workbook to inst/extdata/.
+
+
+template_two_sheets.xlsx
+------------------------
+
+Imitates: nothing received from elsewhere. It is the recommended format
+for a table that you make yourself, filled with an invented example, to
+be copied and filled in.
+
+Structure: two sheets.
+- "values": cells A1:K8, one header row. A1 "metabolite", B1 "class", C1
+  "databaseId", then the sample IDs S01 to S06, QC01 and BL01 (D to K).
+  Rows 2 to 8: seven metabolites (Alanine, Citrate, Glucose, Glutamine,
+  Lactate, Serine, Urea), their classes, invented identifiers XDB0001 to
+  XDB0007, and invented values. Numbers only, no zeros; three cells are
+  empty (Citrate in S03, Glutamine and Serine in BL01). The whole column
+  A is formatted as text (a column style, and the cells A1:A8), so that a
+  name added below row 8 is text too; no cell lies below row 8.
+- "samples": cells A1:E9, one header row: sampleId, sampleType, group,
+  batch, injectionOrder; one row per sample. sampleType is "study" for
+  S01 to S06, "pooledQC" for QC01 and "processBlank" for BL01; group is
+  "control" for S01 to S03, "treated" for S04 to S06, and empty for QC01
+  and BL01; batch is 1 for every sample.
+
+How it was made: written with the R package openxlsx by
+inst/scripts/make-template-workbook.R, giving column A its text format as
+a column style, setting the document properties (creator and last modified
+by "MastroLab"), and removing the printer settings.
+
+
+D1_detection_two_groups.csv
+---------------------------
+
+Imitates: a table with one row per metabolite from a study of two groups,
+in which some metabolites are detected in one group and not in the other,
+and a value that was not detected is written as a text.
+
+Structure: a comma-separated ASCII text file of 42 lines, every field in
+double quotes, 13 columns.
+- Line 1: "Metabolite", then the sample IDs S01 to S12.
+- Line 2: "Group", then the group of each sample: control for S01 to S06,
+  treated for S07 to S12.
+- Lines 3 to 42: the invented metabolites M01 to M40, then 12 values,
+  whole numbers.
+  - M01 to M03: a number in every treated sample, "ND" in every control
+    sample; M04 the other way round.
+  - M05 to M07: a number in every treated sample, and in one or two
+    control samples.
+  - M08 to M40: a number in most samples of both groups, "ND" in a few;
+    M08 to M12 about 2.5 times higher in the treated samples.
+  - Four cells of M20 and M21 hold "<LOQ" (below the lower limit of
+    quantification).
+
+How it was made: generated by inst/scripts/make-detection-example.R with a
+local random seed to produce the invented metabolite table and its
+non-detect and limit tokens.

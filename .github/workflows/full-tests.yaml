@@ -1,0 +1,71 @@
+name: Full Test Tier & Website Build
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  full-tests:
+    name: Full scientific-validity tests & pkgdown build
+    runs-on: ubuntu-latest
+    env:
+      MASTROLAB_TEST_LEVEL: full
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: r-lib/actions/setup-pandoc@v2
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: release
+          use-public-rspm: true
+
+      - name: Use the current Bioconductor release
+        shell: Rscript {0}
+        run: |
+          cfg <- readLines("https://bioconductor.org/config.yaml", warn = FALSE)
+          line <- grep("^release_version:", cfg, value = TRUE)[1L]
+          ver <- sub('^[^"]*"([^"]+)".*$', "\\1", line)
+          if (is.na(ver) || !grepl("^[0-9]+\\.[0-9]+$", ver)) {
+              stop("Could not resolve the Bioconductor release version")
+          }
+          cat(sprintf("R: %s\nBioconductor release: %s\n", R.version.string, ver))
+          cat(paste0("R_BIOC_VERSION=", ver, "\n"), file = Sys.getenv("GITHUB_ENV"), append = TRUE)
+
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          extra-packages: |
+            any::covr
+            any::fs
+            any::jsonlite
+            any::pkgdown
+            any::pkgload
+            any::ragg
+            any::testthat
+            any::xml2
+          needs: check
+
+      - name: Run full test tier (MASTROLAB_TEST_LEVEL=full)
+        shell: Rscript {0}
+        run: |
+          install.packages(".", repos = NULL, type = "source")
+          testthat::test_local(stop_on_failure = TRUE)
+
+      - name: Check full-tier coverage (>= 90%)
+        shell: Rscript {0}
+        run: |
+          cov <- covr::package_coverage()
+          pct <- covr::percent_coverage(cov)
+          cat(sprintf("Test coverage: %.1f%%\n", pct))
+          if (pct < 90) {
+              stop(sprintf("Coverage %.1f%% is below the 90%% target.", pct))
+          }
+
+      - name: Build pkgdown website with the verification gates
+        run: Rscript pkgdown/build-site.R docs

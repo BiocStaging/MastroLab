@@ -1,0 +1,375 @@
+---
+title: "Case study A: Multi-batch DIMS quality control and robustness on MTBLS79"
+output: BiocStyle::html_document
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+    collapse = TRUE,
+    comment = "#>"
+)
+```
+
+## Overview
+
+MTBLS79 (Kirwan et al., 2013, 2014) is a widely used benchmark cohort for
+untargeted metabolomics quality control and multi-batch correction,
+distributed by the Bioconductor `pmp` package. It contains direct-infusion
+mass spectrometry (DIMS) profiles of cow and sheep cardiac tissue extracts
+(groups `"C"` and `"S"`) across 8 analytical batches and 2,488 spectral
+features. The 172 injections comprise 134 repeated study injections from 20
+distinct animals (10 cow and 10 sheep) plus 38 interspersed pooled
+quality-control samples.
+
+In the original study, Kirwan et al. (2013) used these data to characterize
+inter-batch variation across the eight DIMS batches and evaluate QC-RSC
+(quality-control robust spline correction) for reducing pooled-QC RSD across
+batches. Here we evaluate within-batch drift first, show how filtering on
+run-wide QC RSD before batch alignment discards over half of the features due
+to batch offsets alone, align the batches with `batchRatio` before QC
+filtering, and test cow versus sheep differences at the animal level.
+
+This website case study walks through a complete MastroLab multi-batch
+analysis on `MTBLS79`:
+
+1. Converting `MTBLS79` into a `MastroExperiment` with sample roles
+   (`pooledQC` vs `study`) and analytical run order. Batch labels run from
+   `B1` to `B8`, and `replicateId` records the animal identifier (the
+   independent biological unit).
+2. Benchmarking and applying within-batch signal-drift correction first with
+   `assessDrift()` and `correctDrift()`, then comparing run-wide vs
+   within-batch QC flags before batch handling.
+3. Inspecting inter-batch correction numbers on held-out pooled QCs
+   (`assessBatch()`), aligning batches (`correctBatch(method = "batchRatio")`),
+   and auditing Broadhurst/mQACC quality-control metrics (Broadhurst et al.,
+   2018) and feature filtering on `"batchCorrected"`.
+4. Comparing cow versus sheep cardiac profiles at the animal level via
+   batch-adjusted, subject-blocked moderated linear models
+   (`testContrast(..., covariates = "batch", block = "replicateId")`), and
+   checking cross-pipeline multiverse consensus (`assessRobustness()`)
+   alongside a sensitivity comparison against injection-level modeling
+   (`block = NULL`).
+5. Generating a provenance-backed Methods narrative (`methodsText()`).
+
+## 1. Construct `MastroExperiment` from `pmp::MTBLS79`
+
+```{r load-mtbls79}
+library(MastroLab)
+
+hasPmp <- requireNamespace("pmp", quietly = TRUE)
+if (hasPmp) {
+    utils::data("MTBLS79", package = "pmp")
+    rawMat <- as.matrix(SummarizedExperiment::assays(MTBLS79)[[1L]])
+    cdOrig <- as.data.frame(SummarizedExperiment::colData(MTBLS79))
+
+    sMeta <- data.frame(
+        sampleType = ifelse(cdOrig$Class == "QC", "pooledQC", "study"),
+        tissue = ifelse(
+            cdOrig$Class == "QC", NA_character_, as.character(cdOrig$Class)
+        ),
+        batch = paste0("B", cdOrig$Batch),
+        injectionOrder = seq_len(ncol(rawMat)),
+        replicateId = as.character(cdOrig$Sample_Rep),
+        row.names = colnames(rawMat),
+        stringsAsFactors = FALSE
+    )
+
+    mt79 <- MastroExperiment(
+        rawMat,
+        colData = sMeta,
+        ionMode = "positive"
+    )
+    studyMask <- sMeta$sampleType == "study"
+    cat(sprintf(
+        paste0(
+            "Study injections: %d across %d distinct animals ",
+            "(%d cow 'C', %d sheep 'S') and %d batches; %d pooled QCs.\n"
+        ),
+        sum(studyMask),
+        length(unique(sMeta$replicateId[studyMask])),
+        length(unique(sMeta$replicateId[studyMask & sMeta$tissue == "C"])),
+        length(unique(sMeta$replicateId[studyMask & sMeta$tissue == "S"])),
+        length(unique(sMeta$batch)),
+        sum(!studyMask)
+    ))
+    mt79
+}
+```
+
+## 2. Within-batch drift check and why batch handling precedes QC filtering
+
+We benchmark within-batch signal drift first (`assessDrift()`, with `nBoot = 40L`
+to keep this website page fast; a full analysis uses the default `10000L`
+resamples). Here `"none"` scores slightly better than `"linear"` on within-batch
+held-out QC RSD (`suggested()` returns `"none"`). When `assessDrift()` returns
+`NA` on another cohort, this tutorial applies `"loess"` as a stated default,
+not tested on those data; see
+[Drift and batch correction](drift-and-batch-correction.html).
+
+Next we check `qcMetrics(from = "driftCorrected")` *before* batch alignment to
+see what happens if you filter a multi-batch study on run-wide `qcRSD` and
+`dRatio`: because run-wide pooled-QC RSD mixes within-batch noise with
+inter-batch offsets across the eight batches, `qcFlagReason` flags hundreds of
+features `"across batches only"` even though their worst within-batch RSD is
+below 30%:
+
+```{r qc-mtbls79, fig.width = 6.8, fig.height = 4.2, fig.alt = "Paired-bootstrap drift difference plot for MTBLS79 comparing none and linear drift correction on held-out pooled-QC RSD."}
+if (hasPmp) {
+    mt79 <- assessDrift(
+        mt79,
+        candidates = c("none", "linear"),
+        nBoot = 40L,
+        seed = 79L,
+        verbose = FALSE
+    )
+    print(results(mt79, "assessDrift"))
+    print(plotAssessmentDifferences(mt79, "assessDrift"))
+    driftMethod <- suggested(mt79, "assessDrift")
+    if (is.na(driftMethod)) driftMethod <- "loess"
+    mt79 <- correctDrift(mt79, method = driftMethod, verbose = FALSE)
+
+    mt79Pre <- qcMetrics(mt79, from = "driftCorrected", verbose = FALSE)
+    rdPre <- SummarizedExperiment::rowData(mt79Pre)
+    mt79PreFilt <- filterFeatures(
+        mt79Pre, maxRSD = 30, maxDRatio = 50, verbose = FALSE
+    )
+    cat(sprintf(
+        paste0(
+            "Before batch alignment: median run-wide qcRSD = %.2f%% ",
+            "(median worst-batch qcRSD = %.2f%%).\n",
+            "qcRSD flags across batches only: %d | within batch: %d.\n",
+            "Features retained if filtered BEFORE batch alignment: %d / %d.\n"
+        ),
+        stats::median(rdPre$qcRSD, na.rm = TRUE),
+        stats::median(rdPre$worstBatchQCRSD, na.rm = TRUE),
+        sum(grepl("across batches only", rdPre$qcFlagReason, fixed = TRUE)),
+        sum(grepl("within batch:", rdPre$qcFlagReason, fixed = TRUE)),
+        sum(!SummarizedExperiment::rowData(mt79PreFilt)$excluded),
+        nrow(mt79PreFilt)
+    ))
+}
+```
+
+## 3. Inter-batch alignment, QC filtering, and PCA
+
+Next we inspect inter-batch correction diagnostics on held-out pooled QCs
+(`assessBatch()`, `nBoot = 40L` to keep this page fast; an analysis uses the
+default `1000L`). The batch check shows held-out QC numbers only and names no
+method (`suggested()` returns `NA`), because pooled QCs cannot show whether a
+batch correction also removes biological differences. Note that `combat`
+appears with `NA` scores in the table because ComBat requires a complete
+log-transformed layer (`scale = "log"`, no missing values), so it is skipped on
+the linear `"driftCorrected"` layer (and would also require imputation before
+running on a log layer with missing values).
+
+We then apply `correctBatch(method = "batchRatio", from = "driftCorrected")`
+*before* filtering on `qcRSD` and `dRatio`. Sparse features lacking valid QC
+anchors in one or more batches trigger a warning and are left unchanged in
+those batches (and are then evaluated by `qcMetrics()` and `filterFeatures()`).
+Computing Broadhurst/mQACC metrics (Broadhurst et al., 2018) on
+`"batchCorrected"` retains well over
+twice as many repeatable features as filtering before batch alignment (note
+that the post-`batchRatio` median `qcRSD` printed here is in-sample; use the
+held-out numbers from `assessBatch()` for out-of-sample QC improvement):
+
+```{r assess-mtbls79, fig.width = 6.8, fig.height = 4.2, fig.alt = c("Batch-correction held-out QC RSD comparison on MTBLS79 across none, batchRatio, and combat.", "Distribution of pooled-QC RSD across MTBLS79 features after batchRatio alignment with the QC threshold marked.")}
+if (hasPmp) {
+    mt79 <- assessBatch(
+        mt79,
+        from = "driftCorrected",
+        candidates = c("none", "batchRatio", "combat"),
+        nBoot = 40L,
+        seed = 80L,
+        verbose = FALSE
+    )
+    print(results(mt79, "assessBatch")$table[, c(
+        "candidate", "heldOutRmsRSD", "heldOutMedianRSD", "batchR2"
+    )])
+    print(plotAssessmentRSD(mt79, "assessBatch"))
+
+    mt79 <- correctBatch(
+        mt79, method = "batchRatio", from = "driftCorrected", verbose = FALSE
+    )
+    mt79 <- qcMetrics(mt79, from = "batchCorrected", verbose = FALSE)
+    rdBatch <- SummarizedExperiment::rowData(mt79)
+    mt79 <- filterFeatures(
+        mt79, maxRSD = 30, maxDRatio = 50, verbose = FALSE
+    )
+    rdFilt <- SummarizedExperiment::rowData(mt79)
+    cat(sprintf(
+        paste0(
+            "After batchRatio alignment: median in-sample qcRSD = %.2f%%.\n",
+            "Active features retained after batch-aware QC filtering: %d / %d.\n"
+        ),
+        stats::median(rdBatch$qcRSD, na.rm = TRUE),
+        sum(!rdFilt$excluded),
+        nrow(mt79)
+    ))
+    plotRSD(mt79)
+}
+```
+
+Starting from `"batchCorrected"`, we apply `pqn` (with `reference = "pooledQC"`)
+and `log`, leaving warnings visible so PQN's sampling-aware symmetry check can
+be inspected directly. We then add `halfMin` and `pareto` only for
+complete-matrix PCA, which aligns the 8 batches within the cow and sheep
+clusters (notice that on real multi-batch cardiac extracts, the pooled QCs sit
+apart from the two species clusters along PC2 rather than at the center of the
+plot):
+
+```{r pca-mtbls79, fig.width = 6.8, fig.height = 4.4, fig.alt = "PCA scores plot of batch-corrected MTBLS79 samples colored by analytical batch, showing aligned batches across the eight runs."}
+if (hasPmp) {
+    pipe79 <- mastroPipeline(
+        normalizeSamples = list(method = "pqn", reference = "pooledQC"),
+        transformValues = "log",
+        imputeMissing = "halfMin",
+        scaleFeatures = "pareto"
+    )
+    mt79 <- pretreat(mt79, pipe79, from = "batchCorrected", verbose = FALSE)
+    mt79 <- fitPCA(mt79, verbose = FALSE)
+    plotScores(mt79, "PCA", colorBy = "batch", legend = "right")
+}
+```
+
+## 4. Animal-level differential inference and multiverse robustness
+
+The 134 study injections in `MTBLS79` represent repeated measurements of
+20 distinct animals (`replicateId`: 10 cow `"C"` and 10 sheep `"S"`,
+crossed across the 8 batches). Treating repeated injections of the same animal
+as independent observations inflates effective degrees of freedom, so the
+primary analysis blocks on animal identity (`block = "replicateId"`) while
+adjusting for analytical batch (`covariates = "batch"`; Nygaard et al., 2016).
+
+We test the animal-level contrast on the transformed, unimputed layer
+(`from = "transformed"`, measured values without imputation). The imputation
+and scaling above were applied only for complete-matrix PCA. We also evaluate
+cross-pipeline multiverse sensitivity starting from `"driftCorrected"` across a
+2 x 2 x 2 = 8 pipeline grid with equal-weighted voting across the 8 distinct
+analyses: `batch = c("none", "batchRatio")`, `normalization = c("pqn", "mdfc")`,
+and `transformation = c("log", "glog")`:
+
+```{r robustness-mtbls79, fig.width = 7.0, fig.height = 4.5, fig.alt = "Stage variance decomposition bar plot for MTBLS79 across the eight evaluated preprocessing pipelines."}
+if (hasPmp) {
+    mt79 <- suppressWarnings(testContrast(
+        mt79,
+        from = "transformed",
+        group = "tissue",
+        contrast = c("S", "C"),
+        covariates = "batch",
+        block = "replicateId",
+        verbose = FALSE
+    ))
+
+    mt79 <- suppressWarnings(assessRobustness(
+        mt79,
+        from = "driftCorrected",
+        batch = c("none", "batchRatio"),
+        normalization = c("pqn", "mdfc"),
+        transformation = c("log", "glog"),
+        group = "tissue",
+        contrast = c("S", "C"),
+        covariates = "batch",
+        block = "replicateId",
+        name = "robustness",
+        verbose = FALSE
+    ))
+    robAnimal <- results(mt79, "robustness")
+    fAnimal <- results(mt79, "robustness_features")
+    cat("Headline animal-level multiverse (20 animals, block = 'replicateId'):\n")
+    cat(robAnimal$sentence, "\n")
+    cat(sprintf(
+        "Partial-conjunction BH < 0.05: %d / %d active features.\n",
+        sum(fAnimal$pcAdjPValue < 0.05, na.rm = TRUE),
+        sum(fAnimal$status == "ok")
+    ))
+    plotStageVariance(mt79, "robustness")
+}
+```
+
+When `pmp` is installed and Section 3 runs on `MTBLS79`, PQN's symmetry-factor
+check warns on 32 study samples (symmetry factors 0.64–1.44 against the
+expected 0.80–1.25 band across 1,878 finite quotients among the 1,947 active
+features) because most active
+features differ between cow and sheep cardiac tissue:
+PQN's mostly-unchanged assumption is anchored here only through the pooled-QC
+reference, so comparing `"pqn"` against `"mdfc"` in `assessRobustness()` checks
+whether the species contrast is sensitive to that assumption. Notice also that
+`K_eff` is near `1.00`, meaning all eight evaluated pipelines rank the features
+similarly on this strong inter-species contrast (see
+`vignette("statistics-that-hold-up", package = "MastroLab")` for a cohort where
+defensible pipelines diverge sharply).
+
+### Sensitivity comparison: injection-level model (`block = NULL`)
+
+We compare the animal-level headline against the same
+8-pipeline grid when repeated injections are treated as independent
+(`block = NULL`). Because `MTBLS79` has no ground-truth species-effect list,
+this comparison is a unit-of-analysis sensitivity check rather than a
+false-discovery audit:
+
+```{r sensitivity-unit-mtbls79}
+if (hasPmp) {
+    mt79Sens <- suppressWarnings(assessRobustness(
+        mt79,
+        from = "driftCorrected",
+        batch = c("none", "batchRatio"),
+        normalization = c("pqn", "mdfc"),
+        transformation = c("log", "glog"),
+        group = "tissue",
+        contrast = c("S", "C"),
+        covariates = "batch",
+        block = NULL,
+        name = "robustness_injection",
+        verbose = FALSE
+    ))
+    fInj <- results(mt79Sens, "robustness_injection_features")
+    data.frame(
+        unit = c("Animal-level (block = 'replicateId', primary)",
+                 "Injection-level (block = NULL, sensitivity)"),
+        independentUnits = c(20L, 134L),
+        pipelines = c(max(fAnimal$nPipelines), max(fInj$nPipelines)),
+        robustFeatures = c(
+            sum(fAnimal$classification == "robust"),
+            sum(fInj$classification == "robust")
+        ),
+        pcBH05 = c(
+            sum(fAnimal$pcAdjPValue < 0.05, na.rm = TRUE),
+            sum(fInj$pcAdjPValue < 0.05, na.rm = TRUE)
+        ),
+        stringsAsFactors = FALSE
+    )
+}
+```
+
+## 5. Provenance-backed Methods text
+
+```{r methods-mtbls79}
+if (hasPmp) {
+    mt <- methodsText(mt79)
+    mt
+}
+```
+
+## References
+
+- Broadhurst D, Goodacre R, Reinke SN, Kuligowski J, Wilson ID, Lewis MR,
+  Dunn WB (2018) Guidelines and considerations for the use of system
+  suitability and quality control samples in mass spectrometry assays applied
+  in untargeted clinical metabolomic studies. *Metabolomics* 14(6):72.
+  `doi:10.1007/s11306-018-1367-3`
+- Kirwan JA, Broadhurst DI, Davidson RL, Viant MR (2013) Characterising and
+  correcting batch variation in an automated direct infusion mass spectrometry
+  (DIMS) metabolomics workflow. *Anal Bioanal Chem* 405:5147–5157.
+  `doi:10.1007/s00216-013-6856-7`
+- Kirwan JA, Weber RJM, Broadhurst DI, Viant MR (2014) Direct infusion mass
+  spectrometry metabolomics dataset: a benchmark for data processing and quality
+  control. *Sci Data* 1:140012. `doi:10.1038/sdata.2014.12`
+- Nygaard V, Rødland EA, Hovig E (2016) Methods that remove batch effects while
+  retaining group differences may lead to exaggerated confidence in downstream
+  analyses. *Biostatistics* 17(1):29–39. `doi:10.1093/biostatistics/kxv027`
+
+## Session info
+
+```{r session-info}
+sessionInfo()
+```

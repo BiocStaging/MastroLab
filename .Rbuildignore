@@ -1,0 +1,15 @@
+^\.github$
+^AUTHORSHIP\.md$
+^LICENSE\.md$
+^README\.Rmd$
+^_pkgdown\.yml$
+^\.lintr$
+^vignettes/articles$
+^.*\.Rproj$
+^\.Rproj\.user$
+^.*\.BiocCheck$
+^\.git$
+^CONTRIBUTING\.md$
+^pkgdown$
+^docs$
+^CITATION\.cff$

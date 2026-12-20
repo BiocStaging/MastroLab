@@ -1,0 +1,525 @@
+---
+title: "How metabolomics analysis works: step by step with MastroLab"
+output: BiocStyle::html_document
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+    collapse = TRUE,
+    comment = "#>"
+)
+```
+
+*Part 3 of the three-part Learn metabolomics guide. Start with
+[Part 1: Introduction to metabolomics](intro-to-metabolomics.html) for core
+concepts and terminology, or
+[Part 2: Choosing the right strategy for your samples](sample-strategies.html)
+for sample-type and study-design guidance.*
+
+## What you will learn
+
+This roadmap covers every stage of a metabolomics analysis from import to
+reporting. For each stage it describes:
+
+1. Why the step exists and what goes wrong if you skip it or run it in the
+   wrong order.
+2. Every option MastroLab provides (all `r nrow(MastroLab::listMethods())`
+   registered pretreatment methods plus statistics, multivariate models,
+   robustness checks, and reporting), grouped in plain language.
+3. How MastroLab helps you choose with evidence.
+4. Which detailed tutorial to open next when you are ready to run that step on
+   your own data.
+
+## 1. Three core design rules
+
+A different reasonable processing choice can change the list of findings, and
+MastroLab shows which findings depend on that choice. MastroLab is built on
+three rules:
+
+1. Imported intensities remain in the `"raw"` layer. Quality-control
+   filtering does not delete values; it sets `excluded` flags that can be
+   audited, overridden with a recorded reason (`keep =`), or reversed at any
+   time.
+2. Every `assess*()` verb compares candidate methods using label-free,
+   out-of-sample criteria (held-out pooled QCs, external dilution measurements,
+   or calibrated masking). When no validated label-free ranking criterion
+   exists, MastroLab shows diagnostic numbers only and returns `NA` from
+   `suggested()`, leaving the choice to you:
+   - batch correction (`assessBatch()`)
+   - transformation (`assessTransformation()`)
+   - scaling (`assessScaling()`)
+   - normalization without a measured factor (`assessNormalization()`)
+   - imputation under significant detection-limit censoring (`assessImputation()`)
+3. Rather than trusting one lucky pipeline, `assessRobustness()` reruns your
+   declared contrast across the pipelines you list and shows which discoveries
+   hold up and which flip sign or disappear.
+
+## 2. Analysis stages and step order
+
+Total-sum normalization breaks on log-transformed intensities, imputing before
+filtering sparse features invents fake data, and feature scaling removes
+biological fold-change units before univariate tests. MastroLab tracks each
+layer's scale and processing history in `layers(x)` and enforces valid step
+order. See [When MastroLab says no](when-mastrolab-says-no.html).
+
+```{r roadmap-diagram, echo = FALSE, fig.width = 9.4, fig.height = 4.3, fig.alt = "Step-by-step roadmap of a MastroLab analysis showing stages 1 through 9: import and combine ion modes, within-batch drift check and correction, QC filtering and batch correction, normalization interchangeable with log transformation, then branching into unimputed unscaled univariate testing versus imputed scaled multivariate modeling, followed by multiverse robustness and journal-ready figures and methods text."}
+suppressPackageStartupMessages({
+    library(MastroLab)
+    library(ggplot2)
+})
+
+pal <- mastroPalette()
+nodes <- data.frame(
+    x = c(1.0, 2.35, 3.7, 5.05, 6.45, 6.45, 8.15, 8.15),
+    y = c(0.0, 0.0,  0.0, 0.0,  0.85, -0.85, 0.85, -0.85),
+    w = c(1.12, 1.12, 1.12, 1.16, 1.32, 1.32, 1.38, 1.38),
+    h = c(1.15, 1.15, 1.15, 1.15, 1.05, 1.05, 1.05, 1.05),
+    title = c(
+        "1. Import &\nion modes",
+        "2. Drift check\n& correction",
+        "3. QC, filter\n& batch",
+        "4-5. Norm &\ntransform",
+        "6a. Univariate\n(unimputed)",
+        "6b-7. Impute\n& scale",
+        "8a. Contrasts &\nrobustness",
+        "8b. PCA, PLS-DA\n& OPLS-DA"
+    ),
+    sub = c(
+        "asMastro(),\ncombineIonModes()",
+        "assessDrift(),\ncorrectDrift()",
+        "qcMetrics(),\nfilterFeatures(), batch",
+        "normalizeSamples(),\ntransformValues()",
+        "Skip impute & scale;\ncovariates='batch'",
+        "imputeMissing(),\nscaleFeatures()",
+        "testContrast(),\nassessRobustness()",
+        "fitPCA(), fitPLSDA(),\nfitOPLSDA()"
+    ),
+    fill = c(
+        "#E8EDF2", "#E8EDF2", "#E8EDF2", pal[1],
+        pal[2], pal[3], pal[2], pal[3]
+    ),
+    tcol = c(
+        "#1B2430", "#1B2430", "#1B2430", "#FFFFFF",
+        "#FFFFFF", "#FFFFFF", "#FFFFFF", "#FFFFFF"
+    ),
+    stringsAsFactors = FALSE
+)
+
+segs <- data.frame(
+    x =    c(1.58, 2.93, 4.28, 5.65, 5.65, 7.13, 7.13),
+    xend = c(1.77, 3.12, 4.45, 5.77, 5.77, 7.44, 7.44),
+    y =    c(0.0,  0.0,  0.0,  0.18, -0.18, 0.85, -0.85),
+    yend = c(0.0,  0.0,  0.0,  0.80, -0.80, 0.85, -0.85)
+)
+
+ggplot() +
+    geom_rect(
+        data = nodes,
+        aes(
+            xmin = x - w / 2, xmax = x + w / 2,
+            ymin = y - h / 2, ymax = y + h / 2,
+            fill = I(fill)
+        ),
+        colour = "#4A5568", linewidth = 0.55
+    ) +
+    geom_segment(
+        data = segs,
+        aes(x = x, xend = xend, y = y, yend = yend),
+        arrow = arrow(length = unit(0.16, "cm"), type = "closed"),
+        colour = "#4A5568", linewidth = 0.65
+    ) +
+    geom_text(
+        data = nodes,
+        aes(x = x, y = y + 0.22, label = title, colour = I(tcol)),
+        fontface = "bold", size = 3.05, lineheight = 1.05
+    ) +
+    geom_text(
+        data = nodes,
+        aes(x = x, y = y - 0.28, label = sub, colour = I(tcol)),
+        size = 2.55, lineheight = 1.05
+    ) +
+    annotate(
+        "text", x = 5.05, y = -0.85,
+        label = "PQN/MDFC <-> log\nmatch when offset = 0",
+        size = 2.5, colour = pal[1], fontface = "italic"
+    ) +
+    annotate(
+        "rect",
+        xmin = 0.44, xmax = 8.84, ymin = -1.98, ymax = -1.52,
+        fill = pal[1], alpha = 0.10, colour = pal[1], linewidth = 0.5
+    ) +
+    annotate(
+        "text", x = 4.64, y = -1.75,
+        label = paste(
+            "9. Publish & reproduce:  mastroPipeline()  |  figureSpec() +",
+            "saveFigure()  |  reportQC() / reportAssessment() /",
+            "reportResults()  |  methodsText()"
+        ),
+        colour = pal[1], fontface = "bold", size = 2.95
+    ) +
+    coord_cartesian(xlim = c(0.38, 8.92), ylim = c(-2.06, 1.50)) +
+    theme_void()
+```
+
+## 3. Stages and available methods
+
+You can inspect all available methods on your own dataset at any time with
+`listMethods(x = yourObject)` and read any method's reference card with
+`methodInfo("pqn")`. `listMethods()` gives every method a literature-evidence `grade` (`"A"` for
+methods backed by multiple independent benchmarks, `"B"` for well-established
+methods with narrower metabolomics benchmarking, `"C"` for specialized or
+assumption-sensitive methods) and a `qcRequirement` tier.
+The 4 tiers are `"none"`, `"optional"`, `"qcOrStudy"`, and `"required"`.
+`r sum(MastroLab::listMethods()$qcRequirement != "required")` of the
+`r nrow(MastroLab::listMethods())` registered methods work without pooled QC
+samples, and `r sum(MastroLab::listMethods()$qcRequirement == "required")`
+require pooled QCs.
+
+### Stage 1: Import, declare state, and combine ion modes
+
+Stage 1 brings your feature matrix, sample metadata, and optional internal
+standards into one `MastroExperiment` object, extending Bioconductor's
+`SingleCellExperiment` and `SummarizedExperiment`. At import you declare the
+value scale (`"linear"`, `"log"`, or `"logRatio"`) and how missing values are
+encoded (`missingAs`).
+
+Functions:
+
+- `MastroExperiment()`: build from R matrices or data frames.
+- `asMastro()`: wrap an `xcms` or `SummarizedExperiment` object.
+- `readTable()` and `readTemplate()`: import general CSV, TSV, or Excel
+  spreadsheets and two-sheet template workbooks.
+- `readMsdial()`, `readMzmine()`, `readMetaboanalyst()`: importers for common
+  peak-picking and web-tool exports.
+- `combineIonModes()`: merge positive- and negative-mode objects right after
+  import (polarity-switching runs) or after independent per-mode pretreatment
+  (separate acquisition queues).
+- `checkData()` and `plotReadiness()`: audit roles, batch balance, confounding,
+  and available methods.
+
+See [From your spreadsheet to MastroLab](from-a-spreadsheet.html) and
+[Import and quality control](import-and-qc.html).
+
+### Stage 2: Within-batch signal drift check and correction
+
+Drift correction (`correctDrift()`) removes smooth within-batch sensitivity
+decay along injection order before you compute QC metrics and filter features.
+Filtering on raw values discards biological features whose pooled-QC RSD or
+D-ratio was inflated only by analytical drift or inter-batch offsets (when
+multiple batches exist, `qcFlagReason` distinguishes features failing QC RSD
+within a batch from those failing only across batches, and multi-batch studies
+often benefit from batch alignment before run-wide QC filtering).
+
+`assessDrift()` holds out interior pooled QCs, refits every candidate without
+the held-out QC, and scores out-of-sample QC RSD with paired bootstrap
+intervals. By default it compares every registered drift method except
+`"tGAM"`, which is slow to refit and is compared when named in `candidates`.
+It checks `batch x group` confounding when a `group` column is
+present in `colData(x)` or when you pass `group = ...`. You can also run all
+readiness checks up front with `checkData(x, group = ...)`.
+
+Without pooled QCs, if `injectionOrder` is present, inspect
+`results(checkData(x, group = ...), "dataCheck")$runOrder` and `$studyDrift`.
+`$studyDrift` is a descriptive per-batch summary of within-batch study-sample
+run-order association, requiring at least 8 active study samples per batch. It
+gives no drift verdict and names no correction. When fewer than three pooled
+QCs are active, `assessDrift()` also attaches it at
+`results(x, "assessDrift")$diagnostics$studyDrift`.
+An association with run order has several possible causes and is not by itself
+evidence of analytical drift.
+
+Curve drift methods (`"tGAM"`,
+`"loess"`, splines, and random forests) require pooled QCs and refuse when
+fitted to study samples spanning two or more groups. Without pooled QCs (when
+`injectionOrder` is recorded), you can use
+`correctDrift(x, method = "linear", fitOn = "study")`, which computes and
+reports expected group-difference loss from the run order and warns above 10%;
+if `injectionOrder` is absent or no drift correction is needed, proceed
+directly to Stage 3 (`qcMetrics()` and `filterFeatures()` on `"raw"`).
+
+### Stage 3: Quality control, non-destructive filtering, and batch correction
+
+Stage 3 quantifies measurement reliability on the `"driftCorrected"` layer with
+`qcMetrics(from = "driftCorrected")`. Those metrics cover pooled-QC RSD,
+D-ratio, detection rates, blank contamination, dilution linearity,
+internal-standard stability, and sample outliers. You also diagnose missingness
+with `diagnoseMissingness()` and filter unreliable peaks or failed injections
+with `filterFeatures()` and `filterSamples()`. Discrete intensity jumps between
+batches are handled by `assessBatch()`, `correctBatch()`, or
+`covariates = "batch"` in `testContrast()`.
+
+`assessBatch()` reports out-of-sample held-out QC RSD, batch $R^2$, and the
+`batch × group` confounding check without naming a method (`suggested() = NA`),
+because pooled QCs cannot show whether a batch correction also removes
+biological differences. For univariate tests prefer `covariates = "batch"` in
+`testContrast()`. When matrix-level batch alignment is needed for PCA or
+PLS-DA, the tutorials apply `correctBatch(method = "batchRatio")`; see
+[Drift and batch correction](drift-and-batch-correction.html).
+
+If you skip QC filtering, blank artifacts and unrepeatable noise rows eat up
+your multiple-testing budget (inflating FDR penalties) and distort imputation
+and PCA.
+
+Functions:
+
+- QC metrics and diagnosis: `qcMetrics()`, `diagnoseMissingness()`, `flagged()`,
+  `reportQC()`
+- Non-destructive filtering: `filterFeatures()`, `filterSamples()`,
+  `includeFeatures()`, `includeSamples()`
+- Dropping excluded entries and batch correction: `dropExcluded()`,
+  `assessBatch()`, `correctBatch()`
+
+| Stage | Family | Methods in MastroLab | Needs from your data |
+|---|---|---|---|
+| **Drift** (`correctDrift()`) | Baseline | `"none"` | Always available |
+| | Parametric & local | `"linear"`, `"loess"` | `injectionOrder`, `>= 3` pooled QCs/batch (`"linear"` also accepts `fitOn = "study"` with expected loss reported from the run order) |
+| | Scaled-t GAM | `"tGAM"` | `injectionOrder`, `>= 4` pooled QCs/batch (built-in `mgcv`; pooled QCs required) |
+| | Smoothing splines | `"qcRSC"`, `"notameSpline"`, `"clusterDrift"` | `injectionOrder`, pooled QCs/batch (`"clusterDrift"` also requires a complete matrix; optional packages `pmp`, `notame`, `batchCorr`) |
+| | Machine learning | `"qcRFSC"`, `"tiger"` | Complete matrix, pooled QCs/batch (optional packages `statTarget`, `TIGERr`) |
+| **Batch** (`correctBatch()`) | Baseline | `"none"` | Always available (prefer `covariates = "batch"` in `testContrast()`) |
+| | Ratio / linear | `"batchRatio"`, `"limmaBatch"` | `batch` (`batchRatio` uses pooled QCs or study medians) |
+| | Empirical Bayes & factor models | `"combat"`, `"ruvIS"`, `"ruvQC"`, `"eigenMS"`* | Complete log matrix (`"combat"` needs `batch` + `sva`; `"ruvIS"` needs internal standards in `altExp`; `"ruvQC"` needs `pooledQC` + `ruv`; `"eigenMS"`* uses group labels + `ProteoMM`) |
+
+See [Import and quality control](import-and-qc.html) and
+[Drift and batch correction](drift-and-batch-correction.html).
+
+### Stage 4: Sample normalization (`normalizeSamples()`)
+
+Sample normalization corrects per-sample differences in total concentration,
+dilution, extraction volume, or injection volume. It is computed separately per
+ion mode.
+
+`assessNormalization()` ranks methods only when you supply an external physical
+dilution measurement, for example `measuredFactor = "osmolality"`. Without one,
+QC RSD cannot detect compositional bias, so MastroLab withholds ranking and
+reports the symmetry factor of Low et al. (2024) in `plotSymmetry()` and
+cross-method disagreement in `plotDisagreement()`.
+
+| Family | Methods in MastroLab (15 total) | Best used when |
+|---|---|---|
+| **Baseline** | `"none"` | Leave sample intensities unnormalized (when pre-normalized at acquisition or as an unadjusted benchmark baseline) |
+| **Quotient & robust (no QCs or controls needed)** | `"pqn"` (**default**, evidence grade A), `"mdfc"` (evidence grade C), `"median"`, `"mstus"`, `"totalSum"` (baseline only) | General untargeted & biofluid runs. Default `reference = "all"` excludes blanks automatically. Prefer `"pqn"` on balanced cohorts; if PQN's sampling-aware symmetry check warns, inspect `plotSymmetry()` and `plotDisagreement()` or compare `"pqn"` and `"mdfc"` in `assessRobustness()` rather than switching on the warning alone |
+| **Measured physical factor** | `"measuredFactor"` | Urine osmolality/specific gravity, tissue weight, cell count, DNA, or protein is recorded in `colData(x)` |
+| **Internal standards** | `"internalStandard"`, `"bmis"`, `"nomis"`, `"lipidClassIS"` | Spiked standards exist in `altExp(x, "internal_standards")` (`"bmis"` also requires pooled QCs in every batch; `"lipidClassIS"` also requires `rowData(x)$lipidClass`) |
+| **Distributional & label-aware** | `"quantile"`, `"classQuantile"`*, `"ccmn"`*, `"eigenMS"`* | Specialized needs (`"ccmn"`* also requires `altExp(x, "internal_standards")`; `"eigenMS"`* requires a complete log layer and `ProteoMM`); methods marked `*` use group labels (`usesLabels = TRUE`) and are never suggested in label-free rankings |
+
+Below we run `assessNormalization()` and `plotSymmetry()` on `exampleData()`
+after drift assessment and correction, following
+[Getting started](getting-started.html). On `exampleData()`, `assessDrift()`
+suggests `"none"` (when `suggested()` returns `NA` on another cohort, this
+tutorial applies `"loess"` as a stated default, not tested on those data; see
+[Drift and batch correction](drift-and-batch-correction.html)):
+
+```{r demo-symmetry, fig.width = 7.4, fig.height = 4.0, fig.alt = "Symmetry factor plot from assessNormalization on exampleData showing each study sample's kernel-density symmetry factor against its expected symmetric band (at least 0.80 to 1.25)."}
+ex <- exampleData()
+ex <- assessDrift(
+    ex, candidates = c("none", "linear", "loess"),
+    seed = 42L, verbose = FALSE
+)
+driftMethod <- suggested(ex, "assessDrift")
+if (is.na(driftMethod)) driftMethod <- "loess"
+ex <- correctDrift(ex, method = driftMethod, verbose = FALSE)
+ex <- qcMetrics(ex, from = "driftCorrected", verbose = FALSE)
+ex <- filterFeatures(ex, verbose = FALSE)
+
+ex <- assessNormalization(
+    ex,
+    candidates = c("none", "totalSum", "median", "pqn", "mdfc"),
+    verbose = FALSE
+)
+plotSymmetry(ex, "assessNormalization")
+```
+
+See
+[Choosing processing methods with evidence](choosing-methods-with-evidence.html).
+
+### Stage 5: Transformation (`transformValues()`)
+
+Transformation stabilizes variance across the 6–9 order-of-magnitude intensity
+range and reduces right skew for parametric models and PCA.
+
+`assessTransformation()` computes `decileSDCV`, the cross-fitted dispersion of
+the QC standard deviation across deciles of QC mean intensity, as a diagnostic
+only. It names no method (`suggested()` returns `NA`), because flat variance
+across QC intensity deciles does not by itself indicate higher power or better
+calibration for biological differences.
+`transformValues()` requires you to name a method explicitly, and `"log"` is
+this tutorial's default.
+
+| Goal | Methods in MastroLab | Notes |
+|---|---|---|
+| **Preserve fold-change interpretability** (`goal = "foldChange"`, default) | `"log"` (base 2 default, offset 0 on positive data; auto offset per mode only if non-positive values occur), `"glog"`, `"vsn"`, `"sqrt"`, `"cubeRoot"`, `"none"` | `"log"` gives directly interpretable `log2FC`; `"glog"` and `"vsn"` stabilize low-abundance noise better when additive noise is strong |
+| **Association testing only** (`goal = "association"`) | `"rankINT"`, `"boxCox"`, `"yeoJohnson"` | Drops biological `log2FC` units (`preservesFoldChange = FALSE`); marked as incompatible with fold changes under `goal = "foldChange"` |
+| **Compositional data** | `"clr"`, `"alr"` | Centered or additive log-ratios for closed profiles |
+| **NMR negative values** | `"atnv"` | NMR-only pre-transformation (`platform = "NMR"`) |
+
+Here `assessTransformation()` prints its decile-SD numbers and draws the
+mean-SD profile without naming a method, and we apply `"log"` as this
+tutorial's default:
+
+```{r demo-meansd, fig.width = 7.4, fig.height = 4.0, fig.alt = "Mean-SD decile profile from assessTransformation on exampleData comparing variance across raw abundance deciles for untransformed, square-root, log, and generalized log transformations."}
+exNorm <- suppressWarnings(normalizeSamples(
+    ex, method = "pqn", reference = "pooledQC", verbose = FALSE
+))
+exNorm <- assessTransformation(
+    exNorm,
+    candidates = c("none", "sqrt", "log", "glog"),
+    seed = 42L, verbose = FALSE
+)
+results(exNorm, "assessTransformation")$table[, c(
+    "candidate", "decileSDCV", "suggestable"
+)]
+plotMeanSD(exNorm, "assessTransformation")
+exLog <- transformValues(exNorm, method = "log", verbose = FALSE)
+```
+
+On these log-normal simulated data, raw (`"none"`) and `"sqrt"` variance climbs
+sharply with abundance, whereas `"log"` and `"glog"` flatten the curve across
+intensity deciles.
+
+### Stage 6: Missing values (`imputeMissing()`)
+
+Stage 6 handles `NA` values according to both your diagnosed missingness
+mechanism and your downstream model.
+
+`diagnoseMissingness()` and `assessImputation()` share one one-sided Spearman
+test (`rho <= -0.15` and `p < 0.05`). It runs across all active non-all-`NA`
+features and requires >= 5 partially missing features:
+
+- When significant LOD censoring is detected, `assessImputation()` withholds
+  ranking because hiding *observed* values cannot test below-limit
+  reconstruction. Its summary advises keeping `method = "none"` for univariate
+  linear models, or comparing left-censored and `"hybrid"` imputers in
+  `assessRobustness()` for multivariate models.
+- When no significant LOD censoring remains (for example, random/MAR dropout
+  after QC filtering), `assessImputation()` ranks candidates on masked log2
+  RMSE across >= 20 repeats.
+
+| Family | Methods in MastroLab (17 total) | Best used when |
+|---|---|---|
+| **No imputation** | `"none"` | **Preferred before `testContrast()` / `testANOVA()`** so univariate models analyze only observed measurements |
+| **Left-censored (LOD / MNAR)** | `"min"`, `"halfMin"`, `"minDet"`, `"minProb"`, `"qrilc"` | Values are missing below the instrument detection limit |
+| **Simple location (MAR / MCAR)** | `"mean"`, `"median"` | Fast, low-complexity baselines for sporadic random missingness |
+| **Multivariate (MAR / MCAR)** | `"knnSample"`, `"knnFeature"`, `"bpca"`, `"ppca"`, `"svd"`, `"nipals"`, `"rf"` | Random dropouts unrelated to intensity, using correlation across samples or features |
+| **Mixed mechanism** | `"hybrid"` | Low-abundance features imputed as MNAR; higher-abundance features imputed as MAR |
+| **Baseline only** | `"zero"` | Reference only; never suggested |
+
+See [Missing values](missing-values.html).
+
+### Stage 7: Feature scaling (`scaleFeatures()`)
+
+Feature scaling puts high-abundance and low-abundance features on a comparable
+footing before multivariate ordination or classification. Available methods:
+
+- `"none"` (for univariate tests) and `"center"`
+- `"pareto"` (a common default for metabolomics PCA and OPLS-DA)
+- `"auto"` (z-score) and `"range"`
+- `"robust"` (median and MAD), `"vast"`, and `"level"`
+
+`assessScaling()` is diagnostic-only (`ranked = FALSE`), showing PC1–PC2
+variance share, loading concentration (Gini), and pairwise sample-distance
+concordance so you can judge whether scaling is over-amplifying noisy peaks.
+
+### Stage 8: Statistical testing and validated multivariate models
+
+Univariate group comparisons:
+
+- `testContrast()` requires a declared `contrast = c(numerator, denominator)`
+  and never guesses the reference group. With `from = NULL` it steps back past
+  `"scaled"` layers.
+  Methods: `method = "limma"` (the default, empirical Bayes moderation),
+  `"welch"`, or `"wilcoxon"`. `covariates =` adjusts for variables such as
+  `"batch"`, `"age"`, or `"sex"`. `block =` handles paired or
+  repeated-measures designs.
+- `testANOVA()`: multi-group omnibus F-tests or Kruskal–Wallis with FDR.
+- `testDetection()`: Fisher's exact presence/absence test for features detected
+  in one group and absent in another (with `minPValue`-filtered FDR).
+- Visuals: `plotVolcano()`, `plotEffects()`, `plotPValues()`, `plotFeature()`,
+  `plotHeatmap()`, `plotCorrelation()`, `plotROC()`, `plotOverlap()`,
+  `plotDetection()`.
+
+Unsupervised exploration uses `fitPCA()`, `embedUMAP()`, and `embedTSNE()`,
+with `plotScores()`, `plotLoadings()`, `plotScree()`, and `plotQCScores()`.
+
+Supervised classification uses `fitPLSDA()` and `fitOPLSDA()`. Feature scaling
+and model fitting happen inside repeated stratified *k*-fold cross-validation
+(Q2, AUROC, balanced error rate), paired with whole-procedure permutation
+tests, shown with `plotCVScores()`, `plotPermutation()`, `plotVIP()`, and
+`plotSPlot()`.
+
+See [Statistics that hold up](statistics-that-hold-up.html) and
+[Validated multivariate models](validated-multivariate-models.html).
+
+### Stage 9: Pipeline locking, multiverse robustness, and publication output
+
+A single pipeline produces one p-value per feature; `assessRobustness()` tests
+whether that conclusion survives across the alternative pipelines you list:
+
+```{r demo-robustness, fig.width = 7.4, fig.height = 4.2, fig.alt = "Robustness volcano plot from assessRobustness on exampleData showing features classified as robust across four alternative normalization and transformation pipelines versus fragile or null features."}
+exRob <- suppressWarnings(assessRobustness(
+    ex,
+    pipelines = list(
+        pqn_log = mastroPipeline(
+            normalizeSamples = list(method = "pqn", reference = "pooledQC"),
+            transformValues = "log"
+        ),
+        mdfc_log = mastroPipeline(
+            normalizeSamples = list(method = "mdfc", reference = "pooledQC"),
+            transformValues = "log"
+        ),
+        pqn_glog = mastroPipeline(
+            normalizeSamples = list(method = "pqn", reference = "pooledQC"),
+            transformValues = "glog"
+        ),
+        mdfc_glog = mastroPipeline(
+            normalizeSamples = list(method = "mdfc", reference = "pooledQC"),
+            transformValues = "glog"
+        )
+    ),
+    group = "group",
+    contrast = c("treated", "control"),
+    verbose = FALSE
+))
+plotRobustnessVolcano(exRob)
+```
+
+When your analysis is finalized:
+
+- Figures at journal sizes use `figureSpec("nature", "double")`,
+  `setFigureDefaults(style = "mastro")`, and `saveFigure()` for PDF, TIFF, PNG,
+  or SVG. There are six styles: two house styles (`"mastro"`, `"ring"`) and four
+  plain styles (`"bold"`, `"modern"`, `"journal"`, and `"prism"`).
+- `methodsText()` drafts a Methods section and reference list from the object's
+  append-only provenance record; `reportQC()`, `reportAssessment()`, and
+  `reportResults()` build shareable HTML reports.
+
+## 4. Next tutorials
+
+The table lists, for each task, the guide that covers it:
+
+| What you want to do next | Open this guide |
+|---|---|
+| Load your own CSV / Excel table into MastroLab | [From your spreadsheet to MastroLab](from-a-spreadsheet.html) |
+| Run a complete analysis without pooled QCs | [Two groups, no pooled QCs](two-groups-without-qcs.html) |
+| Walk through a full end-to-end example quickly | [Getting started with MastroLab](getting-started.html) |
+| Pick a ready-made recipe for your study design | [Pipelines at a glance](pipelines-at-a-glance.html) |
+| Benchmark normalizations, transforms, and multi-step grids | [Choosing processing methods with evidence](choosing-methods-with-evidence.html) |
+| Handle signal drift and multi-batch studies | [Drift and batch correction](drift-and-batch-correction.html) |
+| Diagnose missingness and choose an imputer | [Missing values](missing-values.html) |
+| Run contrasts, covariates, and multiverse robustness | [Statistics that hold up](statistics-that-hold-up.html) |
+| Fit validated PCA, PLS-DA, and OPLS-DA models | [Validated multivariate models](validated-multivariate-models.html) |
+| Format journal figures and draft a Methods paragraph | [Figures and reporting](figures-and-reporting.html) & [Your Methods paragraph](your-methods-paragraph.html) |
+| Look up every one of the `r nrow(MastroLab::listMethods())` registered methods | [Method reference](method-reference.html) |
+| Check a quick plain-English term definition | [Glossary](glossary.html) |
+
+## References
+
+- Low B, Wang Y, Zhao T, Yu H, Huan T (2024) Closing the knowledge gap of
+  post-acquisition sample normalization in untargeted metabolomics.
+  *ACS Meas Sci Au* 4(6):702–711. `doi:10.1021/acsmeasuresciau.4c00047`
+
+## Session info
+
+```{r session-info}
+sessionInfo()
+```

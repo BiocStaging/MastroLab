@@ -1,0 +1,304 @@
+---
+title: "Missing values: mechanism diagnosis and imputation"
+output: BiocStyle::html_document
+vignette: >
+  %\VignetteIndexEntry{Missing values: mechanism diagnosis and imputation}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+    collapse = TRUE,
+    comment = "#>"
+)
+```
+
+## What you will learn
+
+Missing entries in mass-spectrometry metabolomics arise from multiple
+mechanisms, primarily run-day limit-of-detection left-censoring (LOD/MNAR)
+mixed with random peak-integration dropouts, or MAR/MCAR (Do et al., 2018;
+Wei et al., 2018).
+This tutorial shows how to:
+
+1. Diagnose the missingness profile with `diagnoseMissingness()` and
+   `plotMissingness()`.
+2. Filter sparse features (`filterFeatures()`) and normalize/transform *before*
+   imputing.
+3. Compare candidate imputers on your own dataset using `assessImputation()`,
+   `suggested()`, and `plotAssessmentSummary()` via physical left-tail
+   threshold + MAR mixture masking, learn when that comparison can rank them,
+   then apply `imputeMissing()`.
+
+## Before you start
+
+- Run `filterFeatures()` before `assessImputation()` or `imputeMissing()`:
+  imputing features missing in > 20–50% of study samples propagates artifacts
+  (Schiffman et al., 2019).
+- Transform intensities with `transformValues()` before `assessImputation()` so
+  log-scale and scale-flexible methods are compared on a common log2 scale:
+  - Log-scale methods include `"qrilc"`, `"minDet"`, `"minProb"`, and `"bpca"`.
+    Mixed-mechanism `"hybrid"` also runs on the log scale.
+  - Scale-flexible methods include `"halfMin"`, `"min"`, `"knnSample"`, and
+    `"rf"`.
+
+## The pipeline
+
+```
+assessDrift() -> correctDrift() -> qcMetrics(from = "driftCorrected")
+    -> diagnoseMissingness() -> filterFeatures() -> normalizeSamples()
+    -> transformValues() -> assessImputation() -> imputeMissing()
+```
+
+## The data
+
+We inspect `exampleData()`, which simulates mixed intensity-dependent MNAR and
+missing completely at random (MCAR) dropouts (applied at rate `marRate` to the
+values that survived the detection-limit step) across two batches. Because the
+study has pooled QCs and
+injection order, we assess and correct within-batch signal drift first, then
+evaluate QC metrics and missingness on the `"driftCorrected"` layer. On
+`exampleData()`, `assessDrift()` suggests `"none"`; on your own study, when
+`suggested()` returns `NA`, the workflow applies `"loess"` as a stated default
+(not tested on those data), and you should still read
+`results(ex, "assessDrift")$summary` and inspect `plotRunOrder(ex)`:
+
+```{r diagnose-data, fig.alt = "Feature missing-value rates plotted against mean abundance on exampleData, showing higher missingness among low-abundance features."}
+library(MastroLab)
+
+ex <- exampleData()
+ex <- assessDrift(
+    ex, candidates = c("none", "linear", "loess"),
+    seed = 42L, verbose = FALSE
+)
+driftMethod <- suggested(ex, "assessDrift")
+if (is.na(driftMethod)) driftMethod <- "loess"
+ex <- correctDrift(ex, method = driftMethod, verbose = FALSE)
+ex <- qcMetrics(ex, from = "driftCorrected", verbose = FALSE)
+ex <- diagnoseMissingness(
+    ex, from = "driftCorrected", group = "group", verbose = FALSE
+)
+
+missProfile <- results(ex, "missingness")
+missProfile$overall
+missProfile$pattern$mechanism
+plotMissingness(ex)
+```
+
+## Step by step
+
+### 1. Filter sparse features, normalize, and log-transform first
+
+Missing values and prior imputation bias normalization factors (Low et al.,
+2024), while
+filtering sparse and noisy features first reduces the multiple-testing burden
+and prevents artifact propagation (Schiffman et al., 2019). Exclude sparse
+features and run `NA`-tolerant normalization and log transformation before
+benchmarking imputers:
+
+```{r filter-and-transform}
+ex <- filterFeatures(ex, verbose = FALSE)
+ex <- normalizeSamples(
+    ex, method = "pqn", reference = "pooledQC", verbose = FALSE
+)
+ex <- transformValues(ex, method = "log", base = 2, verbose = FALSE)
+```
+
+PQN checks each non-blank sample's symmetry factor (Low et al., 2024) per ion
+mode against a sampling-aware band (at least `0.80`–`1.25`). On filtered
+`exampleData()`, all study and pooled-QC samples stay inside the expected range;
+if a warning fires on your own cohort, inspect `plotSymmetry()` and
+`plotDisagreement()` rather than switching normalizers on the warning alone.
+
+### 2. Benchmark candidate imputers with `assessImputation()`
+
+`assessImputation()` and `diagnoseMissingness()` use the same one-sided
+Spearman test. It correlates the median log2 intensity of each feature in the
+study samples with its study missing rate across all active features that are
+not all `NA`. Its thresholds are `rho <= -0.15` and `p < 0.05`, and it requires
+at least 5 partially missing features. When that test finds a statistically
+significant negative intensity-missingness association (`rho <= -0.15`,
+`p < 0.05`), `assessImputation()` calibrates `wMNAR`
+from excess missingness above the high-abundance tercile MAR baseline. It
+withholds ranking (`ranked = FALSE`, `suggested()` returns `NA`). The masks
+hide *observed* values, which lie above the detection limit, so they cannot
+validate how well an imputer reconstructs values lost below it. When the
+Spearman test finds no statistically significant negative intensity-missingness
+association (and at least 20 repeats are run), `wMNAR = 0` and the imputers
+are ranked on median per-feature log2 RMSE. Here:
+
+```{r assess-imputers}
+impMenu <- listMethods("imputation", x = ex)
+impMenu[, c("id", "scale", "complexity", "grade", "available")]
+
+ex <- assessImputation(
+    ex,
+    candidates = c("halfMin", "min", "median", "qrilc", "knnSample", "hybrid"),
+    seed = 2026L,
+    verbose = FALSE
+)
+mech <- results(ex, "assessImputation")$diagnostics$mechanism
+mech[c("wMNAR", "rhoIntensity", "pValue", "significantMNAR")]
+results(ex, "assessImputation")$summary
+impTbl <- results(ex, "assessImputation")$table
+impTbl[, c(
+    "candidate", "medianFeatureLog2RMSE", "medianSignedLog2Bias", "inTopGroup"
+)]
+suggested(ex, "assessImputation")
+```
+
+Before QC filtering (section *The data*), heavily censored low-abundance
+features create a strong negative intensity trend, so `diagnoseMissingness()`
+labels the unfiltered `"driftCorrected"` layer `"predominantly_lod_mnar"` and
+`assessImputation()` would withhold ranking. After QC filtering removes those
+sparse features, the remaining missingness
+shows no statistically significant intensity trend (`rhoIntensity` =
+`r round(mech$rhoIntensity, 3)`, `pValue` = `r signif(mech$pValue, 3)`).
+`diagnoseMissingness()` and `assessImputation()` agree on the mechanism. Here
+`wMNAR` = `r mech$wMNAR` and `significantMNAR` = `r mech$significantMNAR`. Both
+halves of the 100 masks agree on `"median"`, and the summary notes that
+`"median"` is suggested as the simplest method in the top group while
+`"knnSample"` scored best
+(`r formatC(impTbl$medianFeatureLog2RMSE[impTbl$candidate == "knnSample"], format = "f", digits = 3)`
+vs
+`r formatC(impTbl$medianFeatureLog2RMSE[impTbl$candidate == "median"], format = "f", digits = 3)`
+log2 RMSE).
+
+The absence of a statistically significant cross-feature intensity
+trend does not prove missing values are MAR: analyte-specific detection limits
+that censor the same fraction of every feature can produce near-zero Spearman
+correlation. Masking likewise tests only observed (above-LOD) values, not
+entries below a detection limit.
+
+Whenever the Spearman test still shows a statistically significant negative
+intensity-missingness association after filtering (or `valueStatus()` marks
+`"belowLOD"` or `"belowLOQ"` cells; `"notDetected"` does not trigger this),
+`assessImputation()` reports
+the scores, intervals, and bias as evidence only, and guides you to keep values
+unimputed (`method = "none"`) for univariate linear models. For multivariate
+models, compare left-censored (`"qrilc"`, `"halfMin"`) and `"hybrid"` imputers
+in `assessRobustness()`. The summary panel draws the scores:
+
+```{r assess-imputers-plot, fig.alt = "Assessment summary plot comparing imputation candidates on masked-value reconstruction error."}
+plotAssessmentSummary(ex, "assessImputation")
+```
+
+### 3. Apply imputation matched to your downstream analysis
+
+- Before univariate contrast testing with `testContrast()` and `limma`, test
+  the transformed, unimputed values as measured (`method = "none"`, or skip
+  `imputeMissing()` entirely) so moderated *t*-tests use only observed
+  measurements (Di Guida et al., 2016):
+
+```{r impute-none}
+exUnivariate <- imputeMissing(
+    ex, method = "none", name = "unimputedForLimma", verbose = FALSE
+)
+```
+
+- Before complete-case multivariate projections (PCA, PLS-DA), handle
+  `suggested(ex, "assessImputation")` in plain R. When the check names a method,
+  apply it. When `is.na()` is true for a ranked result (the two halves of the
+  masks disagreed), pick the first candidate in
+  `results(ex, "assessImputation")$candidateSet`; you can also compare all
+  members of `candidateSet` in `assessRobustness()`. When the check is unranked
+  (because of a significant Spearman intensity-missingness association,
+  `"belowLOD"`/`"belowLOQ"` marks in `valueStatus()`, or fewer than 20 repeats),
+  inspect `results(ex, "assessImputation")$summary` and choose an imputer suited
+  to your data (such as `"qrilc"` or `"halfMin"` when left-censoring is
+  expected):
+
+```{r impute-chosen}
+impRes <- results(ex, "assessImputation")
+impMethod <- suggested(ex, "assessImputation")
+if (is.na(impMethod)) {
+    impMethod <- if (isTRUE(impRes$ranked)) {
+        impRes$candidateSet[[1L]]
+    } else {
+        "qrilc"
+    }
+}
+exImputed <- imputeMissing(
+    ex,
+    method = impMethod,
+    from = "transformed",
+    name = "imputed",
+    seed = 2026L,
+    verbose = FALSE
+)
+layers(exImputed)
+```
+
+## What to look for
+
+- Calibrated `wMNAR` is estimated from excess missingness above the
+  high-abundance tercile whenever the shared one-sided Spearman test finds
+  statistically significant intensity-dependent missingness (`rho <= -0.15` and
+  `p < 0.05` with >= 5 partially missing features), and 0 otherwise. Any
+  statistically significant negative intensity-missingness association
+  (`wMNAR > 0` or `significantMNAR = TRUE`), `"belowLOD"` or `"belowLOQ"` marks
+  in `valueStatus()` (`"notDetected"` leaves the check ranked), or fewer than 20
+  repeats leaves the comparison unranked; step 2 explains why.
+- Internal standards stay unimputed: `isMode = "skip"` ensures `NA`s in
+  `altExp(x, "internal_standards")` are not overwritten.
+- Features with no observed value in the fitting samples (`fitOn`, study
+  samples by default) are skipped by all 17 imputation methods: their values
+  are copied as they are (`NA` in `fitOn`), and one warning
+  (`mastro_warning_input`) names them.
+
+## Common pitfalls
+
+- Do not evaluate imputers with uniform MCAR masking on raw peak areas: raw
+  sums of squares are dominated by the top-10% abundant features, and Bernoulli
+  cell sampling leaves lower observed values unmasked, inverting pure MNAR
+  rankings.
+- Do not impute per group: imputing separately within `"control"` and
+  `"treated"` injects group labels into missing entries and is prohibited in
+  MastroLab.
+
+## What to report
+
+Report pre- and post-filtering missingness percentages, the calibrated `wMNAR`
+and `rhoIntensity` from `assessImputation()`, and the median per-feature log2
+RMSE table. Also report whether the comparison was ranked (and, if not, its
+stated reason), the chosen method with the reason for choosing it, its
+parameters, and `seed`.
+
+## Functions used
+
+- `exampleData()`, `assessDrift()`, `correctDrift()`, `qcMetrics()`
+- `diagnoseMissingness()`, `plotMissingness()`, `results()`, `filterFeatures()`
+- `assessImputation()`, `suggested()`, `plotAssessmentSummary()`
+- `normalizeSamples()`, `transformValues()`, `imputeMissing()`
+- `listMethods()`, `layers()`
+
+## References
+
+- Di Guida R, Engel J, Allwood JW, Weber RJM, Jones MR, Sommer U, Viant MR,
+  Dunn WB (2016) Non-targeted UHPLC-MS metabolomic data processing methods: a
+  comparative investigation of normalisation, missing value imputation,
+  transformation and scaling. *Metabolomics* 12(5):93.
+  `doi:10.1007/s11306-016-1030-9`
+- Do KT, Wahl S, Raffler J, Molnos S, Laimighofer M, Adamski J, Suhre K,
+  Strauch K, Peters A, Gieger C, Langenberg C, Stewart ID, Theis FJ,
+  Grallert H, Kastenmüller G, Krumsiek J (2018) Characterization of missing
+  values in untargeted MS-based metabolomics data and evaluation of missing
+  data handling strategies. *Metabolomics* 14(10):128.
+  `doi:10.1007/s11306-018-1420-2`
+- Low B, Wang Y, Zhao T, Yu H, Huan T (2024) Closing the knowledge gap of
+  post-acquisition sample normalization in untargeted metabolomics.
+  *ACS Meas Sci Au* 4(6):702–711. `doi:10.1021/acsmeasuresciau.4c00047`
+- Schiffman C, Petrick L, Perttula K, Yano Y, Carlsson H, Whitehead T,
+  Metayer C, Hayes J, Rappaport S, Dudoit S (2019) Filtering procedures for
+  untargeted LC-MS metabolomics data. *BMC Bioinformatics* 20(1):334.
+  `doi:10.1186/s12859-019-2871-9`
+- Wei R, Wang J, Su M, Jia E, Chen S, Chen T, Ni Y (2018) Missing value
+  imputation approach for mass spectrometry-based metabolomics data.
+  *Sci Rep* 8(1):663. `doi:10.1038/s41598-017-19120-0`
+
+## Session info
+
+```{r session-info}
+sessionInfo()
+```

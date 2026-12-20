@@ -1,0 +1,384 @@
+---
+title: "Introduction to metabolomics: from biological sample to feature table"
+output: BiocStyle::html_document
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+    collapse = TRUE,
+    comment = "#>"
+)
+```
+
+*Part 1 of the three-part Learn metabolomics guide. Continue with
+[Part 2: Choosing the right strategy for your samples](sample-strategies.html)
+and [Part 3: How metabolomics analysis works, step by step](analysis-roadmap.html).*
+
+## What you will learn
+
+If you are opening a metabolomics table for the first time, whether you come
+from wet-lab biology, clinical research, or another omics field, this guide
+explains:
+
+1. What metabolomics measures and how targeted and untargeted studies differ.
+2. How the major instruments work (LC-MS, GC-MS, and NMR) in plain language.
+3. How raw instrument spectra become the feature table where MastroLab starts.
+4. What every sample role and core term means: pooled QCs, blanks, dilution
+   QCs, internal standards, ion modes, drift, batch effects, and missingness
+   mechanisms.
+5. The five technical artifacts common in LC-MS data, illustrated on the
+   example dataset.
+
+For quick alphabetical definitions of every term, bookmark the
+[Glossary](glossary.html).
+
+## 1. What is metabolomics?
+
+Metabolomics is the large-scale measurement of small molecules (metabolites,
+typically under 1,500 Da) inside a biological specimen: amino acids, sugars,
+organic acids, lipids, bile acids, nucleotides, microbial byproducts, and drug
+or dietary compounds.
+
+DNA tells you what an organism *can* do, and RNA or proteins tell you what
+cellular machinery is switched on. Metabolites sit closest to the actual
+phenotype: they capture the combined result of genetics, diet, environment,
+microbiome, disease state, and treatment at the moment a sample is collected.
+
+Three physical realities make metabolomics data analysis different from
+RNA-seq or microarray genomics:
+
+- No single universal chemistry: unlike nucleic acids (four chemically similar
+  bases), metabolites range from tiny polar organic acids to massive
+  hydrophobic triglycerides. No single extraction solvent or analytical column
+  captures everything at once.
+- Wide dynamic range: concentrations in a single plasma sample span 6 to 9
+  orders of magnitude (from millimolar glucose down to nanomolar signaling
+  lipids). Measurement noise grows with signal intensity.
+- Strong analytical drift and matrix effects: signals fade slowly as an
+  instrument runs hundreds of injections, jump between analytical batches, and
+  vary with sample dilution (such as hydration in urine or cell count in a
+  dish).
+
+### Targeted, semi-targeted, and untargeted studies
+
+| Approach | What is measured | Typical feature count | Strengths | Main trade-off |
+|---|---|---|---|---|
+| **Targeted** | A pre-selected panel of known metabolites with authentic standards (often isotope-labeled) | 10–300 | Absolute concentrations (e.g., µM); high precision and reproducibility | Only sees molecules you already chose to look for |
+| **Untargeted (discovery)** | Every ionizable or NMR-visible signal detected above noise | 500–20,000+ features | Hypothesis-generating; discovers unexpected pathways and biomarkers | Relative intensities (peak areas); most signals begin as unannotated features |
+| **Semi-targeted** | Broad spectral library matching against hundreds of curated reference metabolites | 150–1,500 | Faster identification than full untargeted; broader coverage than small panels | Semi-quantitative unless matched to class or isotope standards |
+
+MastroLab handles all three, from a 20-metabolite targeted panel with internal
+standards to a multi-batch untargeted LC-MS discovery study with positive and
+negative ion modes.
+
+## 2. How metabolomics data are generated
+
+Before a table ever reaches R, samples pass through four physical stages:
+collection and quenching, extraction, analytical measurement, and computational
+peak picking. MastroLab starts where peak picking ends: with a
+feature-by-sample intensity matrix plus your sample metadata.
+
+```{r workflow-diagram, echo = FALSE, fig.width = 9.2, fig.height = 3.2, fig.alt = "Schematic of the end-to-end metabolomics workflow from biological sample collection, quenching and extraction, injection queue, and LC-MS/GC-MS/NMR acquisition through upstream peak picking (xcms, MS-DIAL, MZmine) into MastroLab's quality control, evidence-based processing, statistical modeling, multiverse robustness, and publication reporting."}
+suppressPackageStartupMessages({
+    library(MastroLab)
+    library(ggplot2)
+})
+
+pal <- mastroPalette()
+boxes <- data.frame(
+    x = c(1, 2.35, 3.7, 5.15, 6.65, 8.15),
+    y = rep(0, 6),
+    w = c(1.12, 1.15, 1.15, 1.25, 1.25, 1.25),
+    h = rep(1.35, 6),
+    stage = c(
+        "1. Sample &\nextraction",
+        "2. Injection\nqueue",
+        "3. Instrument\nacquisition",
+        "4. Peak picking\n(upstream)",
+        "5. MastroLab\nQC & processing",
+        "6. Statistics &\nrobustness"
+    ),
+    detail = c(
+        "Quench, extract,\noptional IS spike",
+        "Randomize study;\nadd QCs & blanks",
+        "LC-MS (+ / -),\nGC-MS, or NMR",
+        "xcms, MS-DIAL,\nMZmine -> matrix",
+        "Drift, QC filter,\nbatch, norm, log",
+        "Contrasts, models,\nfigures, Methods"
+    ),
+    owner = c(
+        "Wet lab", "Wet lab", "Instrument", "Upstream software",
+        "MastroLab", "MastroLab"
+    ),
+    stringsAsFactors = FALSE
+)
+boxes$fill <- ifelse(
+    boxes$owner == "MastroLab", pal[1],
+    ifelse(boxes$owner == "Upstream software", pal[2], "#E8EDF2")
+)
+boxes$textCol <- ifelse(
+    boxes$owner %in% c("MastroLab", "Upstream software"), "#FFFFFF", "#1B2430"
+)
+boxes$borderCol <- ifelse(boxes$owner == "MastroLab", pal[1], "#7B8A9A")
+
+arrows <- data.frame(
+    x = boxes$x[-nrow(boxes)] + boxes$w[-nrow(boxes)] / 2 + 0.03,
+    xend = boxes$x[-1] - boxes$w[-1] / 2 - 0.03,
+    y = 0, yend = 0
+)
+
+ggplot() +
+    annotate(
+        "rect",
+        xmin = 5.95, xmax = 8.88, ymin = -0.96, ymax = 1.08,
+        fill = pal[1], alpha = 0.08, colour = pal[1],
+        linetype = "dashed", linewidth = 0.5
+    ) +
+    annotate(
+        "text",
+        x = 7.42, y = 0.94, label = "Where MastroLab operates",
+        colour = pal[1], fontface = "bold", size = 3.5
+    ) +
+    geom_rect(
+        data = boxes,
+        aes(
+            xmin = x - w / 2, xmax = x + w / 2,
+            ymin = y - h / 2, ymax = y + h / 2,
+            fill = I(fill), colour = I(borderCol)
+        ),
+        linewidth = 0.6
+    ) +
+    geom_segment(
+        data = arrows,
+        aes(x = x, xend = xend, y = y, yend = yend),
+        arrow = arrow(length = unit(0.16, "cm"), type = "closed"),
+        colour = "#4A5568", linewidth = 0.6
+    ) +
+    geom_text(
+        data = boxes,
+        aes(x = x, y = 0.24, label = stage, colour = I(textCol)),
+        fontface = "bold", size = 3.1, lineheight = 1.05
+    ) +
+    geom_text(
+        data = boxes,
+        aes(x = x, y = -0.34, label = detail, colour = I(textCol)),
+        size = 2.65, lineheight = 1.05
+    ) +
+    coord_cartesian(xlim = c(0.35, 8.95), ylim = c(-1.05, 1.18)) +
+    theme_void()
+```
+
+### The three main analytical platforms
+
+1. LC-MS (Liquid Chromatography–Mass Spectrometry) is the main platform for
+   untargeted metabolomics and lipidomics.
+   - A liquid chromatography (LC) column separates molecules over time
+     (retention time, `rt`). Reversed-phase (RP / C18) columns retain nonpolar
+     molecules and lipids; HILIC columns retain small polar metabolites (amino
+     acids, sugars, nucleotides).
+   - A mass spectrometer (MS) ionizes molecules by adding or removing a charge
+     and measures their mass-to-charge ratio, `m/z`, and signal intensity (peak
+     area).
+   - Positive (`ESI+`) and negative (`ESI-`) ion modes capture different
+     chemistries. For example, amines and phosphatidylcholines ionize well in
+     positive mode, while organic acids and fatty acids ionize well in negative
+     mode. Because each polarity has its own ionization efficiency, background,
+     and signal drift, positive and negative modes must not share one combined
+     dilution factor or drift curve. MastroLab tracks `rowData(x)$ionMode`,
+     computes per-mode factors separately (all drift and batch corrections,
+     every normalization except `"measuredFactor"` and `"eigenMS"`, and the
+     `"log"`, `"glog"`, `"vsn"`, `"clr"`, and `"alr"` transformations), and
+     merges separate mode tables with `combineIonModes()`.
+2. GC-MS (Gas Chromatography–Mass Spectrometry) suits volatile compounds and
+   derivatized central-carbon metabolites (sugars, amino acids, TCA-cycle
+   acids). Electron ionization produces reproducible fragmentation spectra
+   matched against reference libraries, though chemical derivatization adds
+   time-dependent drift along the run.
+3. NMR (Nuclear Magnetic Resonance spectroscopy) measures magnetic resonance of
+   nuclei (usually $^1\text{H}$). It requires minimal sample preparation, is
+   inherently quantitative and non-destructive, and has far less signal drift
+   than MS, at the cost of lower sensitivity (hundreds rather than thousands of
+   metabolites). Baseline subtraction in NMR spectra can occasionally produce
+   negative intensity values, which require special handling before log
+   transformation.
+
+### Feature vs. metabolite: why untargeted tables have more rows than molecules
+
+Peak-picking software (`xcms`, MS-DIAL, MZmine) converts raw chromatograms into
+a table where each row is a feature: a unique pair of `(m/z, rt)` measured
+across every injection.
+
+One biological metabolite often produces multiple correlated features:
+
+- Adducts: the same molecule picking up different ions during ionization (e.g.,
+  $[\text{M}+\text{H}]^+$, $[\text{M}+\text{Na}]^+$, $[\text{M}+\text{NH}_4]^+$).
+- Isotopes: natural $^{13}\text{C}$ peaks shifted by $+1.0033\text{ Da}$.
+- In-source fragments and multimers: fragile molecules breaking apart or
+  dimerizing inside the ion source.
+
+Identification confidence follows the Metabolomics Standards Initiative (MSI)
+levels:
+
+- Level 1: matched to an authentic chemical standard on the same instrument
+  with the same `m/z`, `rt`, and MS/MS.
+- Level 2: putatively annotated via MS/MS spectral library match.
+- Level 3: putative chemical class.
+- Level 4: unknown feature characterized only by `m/z` and `rt`.
+
+MastroLab works at any annotation level, whether rows are named `"FT0042"` or
+`"L-Glutamate"`.
+
+## 3. Sample roles and the injection queue
+
+A well-run metabolomics experiment injects more than biological study samples.
+Every extra injection type has a specific role, and MastroLab asks
+you to declare those roles in `colData(x)$sampleType` rather than guessing from
+sample names.
+
+The plot below shows the injection layout of MastroLab's built-in
+`exampleData()` (`r ncol(exampleData())` injections across two batches):
+
+```{r queue-plot, fig.width = 8.6, fig.height = 3.4, fig.alt = "Injection queue layout of MastroLab exampleData across two batches, showing pooled QCs bracketing the start and end of each batch and spaced throughout, process blanks near the start, randomized control and treated study samples, and a dilution QC series before the closing QC."}
+ex <- exampleData()
+cd <- as.data.frame(SummarizedExperiment::colData(ex))
+cd$roleLabel <- ifelse(
+    cd$sampleType == "study",
+    paste0("Study (", cd$group, ")"),
+    cd$sampleType
+)
+cd$roleLabel <- factor(
+    cd$roleLabel,
+    levels = c(
+        "pooledQC", "processBlank", "dilutionQC",
+        "Study (control)", "Study (treated)"
+    )
+)
+roleCols <- c(
+    "pooledQC" = pal[1],
+    "processBlank" = "#8C96A0",
+    "dilutionQC" = pal[3],
+    "Study (control)" = pal[2],
+    "Study (treated)" = pal[4]
+)
+
+ggplot(cd, aes(x = injectionOrder, y = 1, fill = roleLabel)) +
+    geom_tile(width = 0.82, height = 0.55, colour = "#FFFFFF", linewidth = 0.6) +
+    geom_text(
+        aes(label = injectionOrder),
+        colour = "#FFFFFF", size = 2.6, fontface = "bold"
+    ) +
+    facet_wrap(~ paste("Batch", batch), scales = "free_x", ncol = 2) +
+    scale_fill_manual(values = roleCols, name = "Injection role") +
+    scale_y_continuous(limits = c(0.45, 1.55), expand = c(0, 0)) +
+    labs(
+        title = "A well-structured multi-batch injection queue",
+        subtitle = paste(
+            "Pooled QCs bracket each batch; study groups are randomized;",
+            "blanks and dilution QCs test specificity and linearity"
+        ),
+        x = "Injection order within study",
+        y = NULL
+    ) +
+    themeMastro() +
+    theme(
+        axis.text.y = element_blank(),
+        axis.ticks.y = element_blank(),
+        axis.line.y = element_blank(),
+        legend.position = "bottom"
+    )
+```
+
+### What each sample role does (and what happens if you do not have it)
+
+| `sampleType` | What it is physically | Why it matters | If your study lacks it |
+|---|---|---|---|
+| `"study"` | Your biological samples (patients, mice, plants, cell dishes) | The biological measurements you want to compare | Required: this is your experiment |
+| `"pooledQC"` | Equal small aliquots pooled from study samples, injected repeatedly (ideally every 5–10 injections, plus first and last in every batch) | Because every pooled QC is chemically identical, any variation across pooled QCs is technical error, letting you measure QC RSD, D-ratio, and fit drift/batch curves | You lose QC-based filtering and QC drift curves, while PQN/MDFC normalization, `log`/`glog`, `covariates = "batch"`, `testContrast()`, and `assessRobustness()` still work (see [Two groups, no pooled QCs](two-groups-without-qcs.html)) |
+| `"processBlank"` / `"solventBlank"` | Extraction tube run without biological sample (`processBlank`), or pure solvent (`solventBlank`) | Exposes background plasticizers, extraction contaminants, and column carryover (`maxBlankRatio` in `qcMetrics()`). MastroLab excludes blanks from default normalization (`reference = "all"`) | Blanks cannot be checked; rely on study detection and QC precision |
+| `"dilutionQC"` | Serial dilutions of the pooled QC (e.g., `dilutionFactor = 1, 0.5, 0.25, 0.125`) | Verifies that a feature's measured peak area scales linearly with true concentration (catching saturated peaks and background artifacts) | Dilution linearity rule is skipped |
+| `"reference"` | Standard reference material (e.g., NIST SRM 1950 plasma) | Anchors cross-laboratory and cross-cohort comparisons | Optional |
+| Internal standards (`altExp`) | Known concentrations of isotope-labeled compounds spiked into every sample before extraction or injection | Tracks extraction recovery, ionization suppression, and run stability; stored in `altExp(x, "internal_standards")` so standards do not enter analyte statistics | Optional; IS-based normalizers (`bmis`, `nomis`, `lipidClassIS`) stay unavailable while reference-based methods (`pqn`, `mdfc`) run normally |
+
+### Randomizing run order
+
+If all `"control"` samples are injected in Batch 1 and all `"treated"` samples
+in Batch 2, biological difference and technical artifact become mathematically
+inseparable (confounding). The same happens if controls run in the morning and
+treated samples run overnight while sensitivity fades. No analysis can separate
+a batch effect from a group effect when the two are completely confounded. Randomizing study samples across
+injection order and balancing groups across batches (stratified randomization)
+prevents this before acquisition starts, and `checkData()` checks your table
+for `batch × group` confounding before analysis.
+
+## 4. Five technical artifacts common in LC-MS data
+
+Even after careful lab work, raw feature tables cannot go straight into a
+*t*-test or PCA. The five artifacts below are illustrated on `exampleData()`:
+
+```{r five-artifacts, fig.width = 7.6, fig.height = 4.2, fig.alt = "Run-order median signal intensity across two batches in exampleData from plotRunOrder, colored by sample type."}
+ex <- qcMetrics(ex, group = "group", verbose = FALSE)
+ex <- diagnoseMissingness(ex, group = "group", verbose = FALSE)
+
+plotRunOrder(ex)
+```
+
+1. Sample-to-sample dilution and loading variation: one urine sample may be
+   five times more concentrated than another, and one tissue punch may weigh
+   18 mg while another weighs 25 mg. Correction: sample normalization with
+   `normalizeSamples()`.
+2. Within-batch signal drift and between-batch shifts: as dozens of biological
+   extracts pass through an MS ion source, residue builds up and detector
+   sensitivity drifts smoothly within each batch. Sensitivity then jumps when
+   the source is cleaned or a new batch begins, as shown along injection order
+   in `plotRunOrder()` above. Correction: `correctDrift()`, `correctBatch()`,
+   or `covariates = "batch"` in your linear model.
+3. Noisy, low-precision, and blank-derived features: many untargeted peak rows
+   are electrical spikes, background contaminants, or barely reproducible
+   signals. `qcMetrics()` measures QC RSD (repeatability across pooled QCs,
+   typically <= 20–30%) and D-ratio (technical variance relative to biological
+   variance, `100 * SD_QC / SD_study`, typically <= 50%).
+
+```{r artifact-rsd, fig.width = 7.0, fig.height = 3.8, fig.alt = "Distribution of pooled-QC relative standard deviation across features in exampleData, with the 30% threshold marked."}
+plotRSD(ex)
+```
+
+4. Right-skewed intensities and heteroscedasticity: raw peak areas are heavily
+   right-skewed, and high-abundance peaks have much larger absolute variance
+   than low-abundance peaks. Without a variance-stabilizing transformation
+   (`transformValues()`, usually `log`, `glog`, or `vsn`), linear models lose
+   power and PCA is dominated by the few most abundant peaks in the sample.
+5. Missing values (`NA` and zeros) with different causes: missing entries in
+   mass spectrometry come from two distinct mechanisms:
+   - MNAR (Missing Not At Random, or limit-of-detection censoring): the
+     metabolite was low in that sample and fell below the instrument's
+     detection limit. Low-abundance features therefore have much higher
+     missing rates, visible as a downward trend in `plotMissingness()` below.
+   - MAR / MCAR (Missing At Random / Completely At Random): a random
+     peak-picking miss, chromatographic overlap, or software integration glitch
+     unrelated to true abundance.
+   - A recorded 0 in a CSV can mean either "not detected" (missing) or a real
+     zero. MastroLab asks you to state at import what a zero means
+     (`missingAs`).
+
+```{r artifact-missing, fig.width = 7.0, fig.height = 3.8, fig.alt = "Scatter plot of study-sample missing rate against mean log2 intensity in exampleData showing higher missingness among low-abundance features (limit-of-detection censoring)."}
+plotMissingness(ex)
+```
+
+## Where to go next
+
+- Part 2 of this series:
+  [Choosing the right strategy for your samples and study design](sample-strategies.html),
+  with guidance for plasma/serum, urine, tissue, cultured cells, lipidomics,
+  NMR, dual ion modes, and studies without pooled QCs.
+- Part 3 of this series:
+  [How metabolomics analysis works, step by step](analysis-roadmap.html), a map
+  of every processing stage and every method option MastroLab provides.
+- Quick term lookup: [Glossary](glossary.html).
+- Loading your own CSV:
+  [From your spreadsheet to MastroLab](from-a-spreadsheet.html).
+
+## Session info
+
+```{r session-info}
+sessionInfo()
+```
